@@ -419,14 +419,24 @@ class TestLegalProfile(unittest.TestCase):
 
     def test_overrides_apply_and_base_keys_survive(self):
         cfg = self.m.CFG
-        self.assertEqual(cfg["search"]["min_salary_k"], 25)
-        self.assertIn("北京", cfg["search"]["city_allow"])
+        self.assertEqual(cfg["search"]["min_salary_k"], 35)
+        self.assertEqual(
+            cfg["search"]["city_allow"],
+            ["北京", "上海", "深圳", "杭州", "成都", "大连"],
+        )
+        self.assertIn("大连", cfg["candidate_profile"]["location"])
+        self.assertIn("大连", cfg["candidate_profile"]["relocation"])
+        self.assertEqual(cfg["scoring"]["min_score_to_push"], 60)
         self.assertEqual(cfg["mail"]["env_to_key"], "MAIL_TO_LEGAL")
         self.assertFalse(cfg["exclude"]["exclude_finance_entity"])
         # 没覆盖的基础键必须还在，否则白名单 / 规模提示会静默失效
         self.assertTrue(cfg["exclude"]["title_sales"])
         self.assertTrue(cfg["fintech_companies"])
         self.assertTrue(cfg["company_scale_hint"]["10000+"])
+        # off_domain_terms 是整表替换；不在法务画像里重写，继承的垂直行业词还在
+        self.assertIn("汽车", cfg["off_domain_terms"])
+        self.assertIn("医学", cfg["off_domain_terms"])
+        self.assertNotIn("industry_floor", self.settings.load_config()["scoring"])
 
     def test_bank_entity_is_not_excluded(self):
         job = {"title": "法务经理", "company": "某某银行股份有限公司",
@@ -460,6 +470,158 @@ class TestLegalProfile(unittest.TestCase):
                "tags": ["不良资产", "合规"]}
         result = self.m.score_job(job)
         self.assertGreaterEqual(result["score"], 70, result)
+
+    def test_domain_points_ignore_function_words(self):
+        cfg = self.m.CFG
+        terms = [t for tier in cfg["domain_terms"].values() for t in tier]
+        for word in ("法务", "合规", "合同", "法律顾问", "诉讼", "执行", "争议解决"):
+            self.assertNotIn(word, terms)
+        for word in (
+            "银行", "证券", "保险", "信托", "私募", "基金", "消费金融", "支付",
+            "金融科技", "不良资产", "家族信托", "私人银行", "反洗钱", "适当性",
+            "内控", "监管", "制裁",
+        ):
+            self.assertIn(word, terms)
+        titles = [t for spec in cfg["role_families"].values() for t in spec["titles"]]
+        self.assertNotIn("法务", titles)
+        self.assertNotIn("法律事务", titles)
+        for word in ("法务经理", "高级法务", "法务专家", "法务总监", "合规总监"):
+            self.assertIn(word, titles)
+        extra = cfg["keywords"]["extra"]
+        self.assertNotIn("清收", extra)
+        for word in ("家族信托", "私行合规", "投资者适当性", "制裁合规"):
+            self.assertIn(word, extra)
+
+    def test_dalian_is_in_range(self):
+        job = {"title": "合规总监", "company": "某银行股份有限公司",
+               "salary_text": "35-50K", "city": "大连·中山"}
+        self.assertIsNone(self.m.hard_exclude(job))
+
+    def test_salary_floor_is_35k(self):
+        job = {"title": "法务总监", "company": "某消费金融公司",
+               "salary_text": "20-30K", "city": "北京"}
+        self.assertIn("35", self.m.hard_exclude(job) or "")
+
+    def test_title_block_catches_ops_and_collection_not_legal_directors(self):
+        blocked = (
+            "市场运营总监（金融行业）",
+            "运营总监",
+            "销售总监",
+            "不良资产处置调解员",
+            "贷后催收专员",
+            "合规坐席",
+        )
+        for title in blocked:
+            job = {"title": title, "company": "某消费金融公司",
+                   "salary_text": "40-70K", "city": "北京",
+                   "tags": ["金融", "不良资产", "支付"]}
+            self.assertIsNotNone(self.m.hard_exclude(job), title)
+        for title in ("法务总监", "合规总监", "法务负责人"):
+            job = {"title": title, "company": "某消费金融公司",
+                   "salary_text": "40-70K", "city": "北京"}
+            self.assertIsNone(self.m.hard_exclude(job), title)
+
+    def test_hr_and_headhunter_blocked_but_not_financial_institutions(self):
+        for company in ("某人力资源服务有限公司", "上海猎头咨询有限公司"):
+            job = {"title": "法务负责人", "company": company,
+                   "salary_text": "40-60K", "city": "上海",
+                   "tags": ["银行", "证券", "金融"],
+                   "desc": "服务金融机构客户的合同、诉讼与合规"}
+            reason = self.m.hard_exclude(job) or ""
+            self.assertTrue("人力资源" in reason or "猎头" in reason, company)
+        for company in ("招商银行", "马上消费金融股份有限公司", "中信证券", "蚂蚁"):
+            job = {"title": "法务总监", "company": company,
+                   "salary_text": "40-70K", "city": "上海"}
+            self.assertIsNone(self.m.hard_exclude(job), company)
+
+    def test_false_positives_stay_out_and_finance_directors_push(self):
+        hardware = {
+            "title": "集团法务总监", "company": "某硬件科技有限公司",
+            "salary_text": "40-60K", "city": "深圳",
+            "tags": ["法务", "合规", "合同"],
+            "desc": "负责集团合同审查、诉讼仲裁与争议解决，管理外聘法律顾问，建设合规与内控体系，对接监管要求，并负责数据合规与个人信息保护。",
+            "industry": "计算机硬件",
+        }
+        huawei = dict(hardware, company="华为", salary_text="50-80K")
+        used_car = {
+            "title": "二手车法务BP", "company": "懂车帝",
+            "salary_text": "30-50K", "city": "北京",
+            "tags": ["法务", "汽车金融", "合规"],
+            "desc": "负责二手车业务合同、诉讼与日常法务，支持汽车金融和消费金融合作。",
+            "industry": "互联网",
+        }
+        generic = {
+            "title": "法务岗", "company": "某科技有限公司",
+            "salary_text": "30-50K", "city": "北京",
+            "tags": ["法务", "合同", "合规"],
+            "desc": "负责合同审查、法律事务与争议解决",
+        }
+        marketing = {
+            "title": "市场运营总监（金融行业）", "company": "某消费金融公司",
+            "salary_text": "40-70K", "city": "北京",
+            "tags": ["金融", "支付", "合规"], "desc": "金融行业市场运营",
+        }
+        mediator = {
+            "title": "不良资产处置调解员", "company": "某资产管理公司",
+            "salary_text": "25-40K", "city": "北京",
+            "tags": ["不良资产"], "desc": "不良资产清收与调解",
+        }
+        hr = {
+            "title": "法务负责人", "company": "某人力资源服务有限公司",
+            "salary_text": "35-55K", "city": "上海",
+            "tags": ["法务", "金融"], "desc": "服务银行、证券客户",
+        }
+        fund = {
+            "title": "私募合规总监", "company": "某某私募基金管理有限公司",
+            "salary_text": "40-70K", "city": "上海",
+            "tags": ["私募", "合规"],
+            "desc": "负责私募基金合规管理、投资者适当性与监管报送",
+        }
+        aml = {
+            "title": "反洗钱与制裁合规总监", "company": "招商银行",
+            "salary_text": "40-70K", "city": "深圳",
+            "tags": ["反洗钱", "制裁"],
+            "desc": "负责反洗钱、制裁合规与投资者适当性",
+        }
+        fintech_aml = {
+            "title": "反洗钱合规负责人", "company": "度小满",
+            "salary_text": "40-65K", "city": "北京",
+            "tags": ["反洗钱", "支付"],
+            "desc": "金融科技反洗钱与制裁名单筛查",
+        }
+        bank_gc = {
+            "title": "法务总监", "company": "招商银行",
+            "salary_text": "40-70K", "city": "深圳",
+            "tags": ["法务"], "desc": "负责合同审查、诉讼与日常法务合规",
+        }
+        floor = self.m.CFG["scoring"]["min_score_to_push"]
+        self.assertEqual(floor, 60)
+        misses = {
+            "hardware": hardware, "huawei": huawei, "used_car": used_car,
+            "generic": generic, "marketing": marketing, "mediator": mediator, "hr": hr,
+        }
+        for name, job in misses.items():
+            result = self.m.score_job(dict(job))
+            pushed = (not result["excluded"]) and result["score"] >= floor
+            self.assertFalse(pushed, (name, result))
+        for name, job in {"fund": fund, "aml": aml, "fintech_aml": fintech_aml, "bank_gc": bank_gc}.items():
+            result = self.m.score_job(dict(job))
+            self.assertIsNone(result["excluded"], (name, result))
+            self.assertGreaterEqual(result["score"], 60, (name, result))
+        pushed = {j["title"] for j in self.m.rank([
+            dict(hardware), dict(huawei), dict(used_car), dict(generic),
+            dict(marketing), dict(mediator), dict(hr),
+            dict(fund), dict(aml), dict(fintech_aml), dict(bank_gc),
+        ])}
+        self.assertIn("私募合规总监", pushed)
+        self.assertIn("反洗钱与制裁合规总监", pushed)
+        self.assertIn("反洗钱合规负责人", pushed)
+        self.assertIn("法务总监", pushed)
+        for title in (
+            "集团法务总监", "二手车法务BP", "法务岗",
+            "市场运营总监（金融行业）", "不良资产处置调解员", "法务负责人",
+        ):
+            self.assertNotIn(title, pushed)
 
 
 if __name__ == "__main__":
