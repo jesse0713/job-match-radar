@@ -163,11 +163,15 @@ def score_job(job: dict) -> dict:
         reasons.append(f"岗位族：{best_family[0]}（命中「{best_family[1]}」）")
 
     # --- 业务域（最高权重：简历匹配的根本）---
+    # industry 只计高权重行业词、标题里的高权重词和金融科技白名单。
+    # 中权重词（监管、内控、数据合规等）可以加分，但不能单独充当「这是金融业」的证据。
     dom = 0.0
+    industry = 0.0
     dom_hits: list[str] = []
     for t in CFG["domain_terms"]["high"]:
         if t.lower() in blob.lower():
             dom += 6
+            industry += 6
             dom_hits.append(t)
     for t in CFG["domain_terms"]["mid"]:
         if t.lower() in blob.lower():
@@ -179,12 +183,14 @@ def score_job(job: dict) -> dict:
             dom_hits.append(t)
     if title and any(t.lower() in title.lower() for t in CFG["domain_terms"]["high"]):
         dom += 4
+        industry += 4
 
     # 白名单公司：百融、同盾、恒生、蚂蚁这类公司名里没有"金融"字样，
     # 但业务本身就是金融科技，不加这条会被当成泛行业扣分（实测误杀过百融云创）。
     fin_hit = next((c for c in CFG.get("fintech_companies", []) if c in company), None)
     if fin_hit:
         dom += 8
+        industry += 8
         dom_hits.append(f"{fin_hit}(金融科技)")
 
     # 非金融垂直行业扣分：避免"医学售前""储能方案""智算基础设施"被公司白名单抬成高分。
@@ -238,8 +244,16 @@ def score_job(job: dict) -> dict:
 
     # 业务域相关度门槛：纯技术岗（与金融履历无关）降权，避免"大厂通用架构师"挤掉对口岗位。
     # 只在默认画像使用可配置的更狠系数；法务等画像继续 ×0.75，不吃这里的收紧。
+    # 法务画像另设 industry_floor：监管/内控/数据合规这类中权重词不再单独抬过门槛，
+    # 否则硬件公司的集团法务总会因「合规词」过线；持牌机构或金融科技公司有高权重行业词则不降权。
     floor_factor = 0.75 if CFG.get("_profile") else float(sc.get("domain_floor_factor", 0.75))
-    if parts["domain"] < sc.get("domain_floor", 6):
+    industry_floor = sc.get("industry_floor")
+    if industry_floor is not None:
+        if industry < float(industry_floor):
+            factor = float(sc.get("industry_floor_factor", floor_factor))
+            total = round(total * factor, 1)
+            reasons.append("缺少金融行业域（降权）")
+    elif parts["domain"] < sc.get("domain_floor", 6):
         total = round(total * floor_factor, 1)
         reasons.append("业务域相关度偏低（降权）")
 
