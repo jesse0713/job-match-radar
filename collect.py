@@ -80,6 +80,8 @@ BOSS_HOME = "https://www.zhipin.com/"
 BOSS_LOGIN_URL = "https://www.zhipin.com/web/user/?ka=header-login"
 BOSS_SEARCH_URL = "https://www.zhipin.com/web/geek/jobs"
 BOSS_API_PATH = "/wapi/zpgeek/search/joblist.json"
+# 岗位正文。只在搜索已经成功、并且只对过了分数线的少量岗位用页面内 fetch 拉一次。
+BOSS_DETAIL_PATH = "/wapi/zpgeek/job/detail.json"
 PROBE_KEYWORD = "金融解决方案"
 
 # 环境校验只等官方页面自己写 cookie。这些是等待预算，不是签名参数。
@@ -844,9 +846,30 @@ def api_url(keyword: str, page_no: int = 1) -> str:
     )
 
 
+def _plain_jd(value) -> str:
+    """列表或详情里偶发的 HTML 片段收成纯文本。短占位（行业名）不当成 JD。"""
+    if not isinstance(value, str):
+        return ""
+    text = re.sub(r"<br\s*/?>", "\n", value, flags=re.I)
+    text = re.sub(r"</p\s*>", "\n", text, flags=re.I)
+    text = re.sub(r"<[^>]+>", "", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text if len(text) >= 12 else ""
+
+
+def _jd_from_mapping(node: dict) -> str:
+    chunks: list[str] = []
+    for key in ("postDescription", "jobDesc", "description"):
+        text = _plain_jd(node.get(key))
+        if text and text not in chunks:
+            chunks.append(text)
+    return "\n".join(chunks)
+
+
 def _boss_from_json(x: dict) -> dict:
     # jobLabels 是"经验/学历"，welfareList 是"五险一金"等福利——
     # 两者都不能进业务域匹配，否则会被"补充医疗保险"误判成保险行业。
+    # 列表接口通常没有岗位正文；个别响应会带 postDescription / jobDesc，有就收下。
     skills = x.get("skills") or []
     industry = x.get("brandIndustry") or ""
     return {
@@ -865,6 +888,9 @@ def _boss_from_json(x: dict) -> dict:
         "tags": skills,
         "desc": industry,
         "industry": industry,
+        "jd": _jd_from_mapping(x),
+        "security_id": str(x.get("securityId") or ""),
+        "lid": str(x.get("lid") or ""),
         "url": (f"https://www.zhipin.com/job_detail/{x.get('encryptJobId')}.html"
                 if x.get("encryptJobId") else ""),
         "publish_ts": None,
@@ -913,6 +939,9 @@ def job_from_card(card: dict) -> dict:
         "tags": tags,
         "desc": industry,
         "industry": industry,
+        "jd": _plain_jd(str(card.get("jd") or "")),
+        "security_id": str(card.get("security_id") or ""),
+        "lid": str(card.get("lid") or ""),
         "url": href or (f"https://www.zhipin.com/job_detail/{raw_id}.html" if raw_id else ""),
         "publish_ts": None,
         "scale_text": scale,
@@ -971,8 +1000,18 @@ def _handle_api(data: dict, keyword: str = "") -> list[dict]:
     code = data.get("code")
     msg = str(data.get("message") or "")
     if code == 0:
-        lst = (data.get("zpData") or {}).get("jobList") or []
-        return [_boss_from_json(x) for x in lst if isinstance(x, dict)]
+        zp = data.get("zpData") or {}
+        lid = str(zp.get("lid") or "")
+        lst = zp.get("jobList") or []
+        jobs = []
+        for item in lst:
+            if not isinstance(item, dict):
+                continue
+            job = _boss_from_json(item)
+            if lid and not job.get("lid"):
+                job["lid"] = lid
+            jobs.append(job)
+        return jobs
     if code == 7:
         raise BossLoginRequired("接口返回未登录（code=7）")
     if code in (35, 36, 37) or "异常" in msg:
@@ -1414,6 +1453,159 @@ def collect_keywords(
     diag["boss"] = len(jobs)
     diag["elapsed"] = round(time.time() - started, 1)
     return jobs, diag
+
+
+# ---------------------------------------------------------------- 岗位正文（少量、可停）
+def detail_api_path(security_id: str, lid: str = "") -> str:
+    """详情接口走相对路径，交给当前搜索页里的 fetch，不新开文档。"""
+    path = f"{BOSS_DETAIL_PATH}?securityId={quote(str(security_id), safe='')}"
+    if lid:
+        path += "&lid=" + quote(str(lid), safe="")
+    return path
+
+
+def description_from_detail(data: dict | None) -> str:
+    """从详情 JSON 里取出岗位正文。非成功响应返回空串。"""
+    if not isinstance(data, dict) or data.get("code") not in (0, None, "0"):
+        return ""
+    nodes = []
+    zp = data.get("zpData")
+    if isinstance(zp, dict):
+        info = zp.get("jobInfo")
+        if isinstance(info, dict):
+            nodes.append(info)
+        nodes.append(zp)
+    nodes.append(data)
+    chunks: list[str] = []
+    for node in nodes:
+        text = _jd_from_mapping(node)
+        if text and text not in chunks:
+            chunks.append(text)
+    return "\n".join(chunks)
+
+
+def classify_detail_response(data) -> tuple[str, str, int | None]:
+    """返回 (status, text, code)。status 为 ok / empty / login / blocked。"""
+    if not isinstance(data, dict):
+        return "empty", "", None
+    code = data.get("code")
+    message = str(data.get("message") or "")
+    if code == 0:
+        return "ok", description_from_detail(data), 0
+    if code == 7:
+        return "login", "", 7
+    if code in (13, 35, 36, 37) or "异常" in message:
+        try:
+            numeric = int(code) if code is not None else None
+        except (TypeError, ValueError):
+            numeric = None
+        return "blocked", "", numeric
+    return "empty", "", None
+
+
+def detail_enrich_allowed(diag: dict | None) -> bool:
+    """搜索阶段已经撞上风控 / 掉登录 / 校验页时，不再追加详情请求。"""
+    diag = diag or {}
+    if diag.get("demo") or diag.get("circuit") or diag.get("verify") or diag.get("login"):
+        return False
+    if diag.get("preflight_ok") is False:
+        return False
+    for item in diag.get("blocked") or []:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("code")) in {"13", "35", "36", "37"}:
+            return False
+    return True
+
+
+def enrich_job_descriptions(
+    page,
+    jobs: list[dict],
+    *,
+    cap: int,
+    daily_count: int,
+    delay: tuple[float, float],
+    threshold: float,
+    rescore,
+    log=None,
+    fetch=None,
+    sleeper=None,
+    uniform=None,
+) -> dict:
+    """给已经过了分数线的岗位补 JD 正文，然后立刻重打分。
+
+    只对带 securityId、且列表里还没有正文的岗位发请求，最多 ``cap`` 次。
+    两次请求之间停 ``delay`` 秒（与关键词间隔同一档）。
+    code=7/13/35/36/37 或登录失效：立刻停止后续详情请求，不再重试。
+    停掉之后，剩下的岗位仍用列表字段重打分，调用方可以照常发信。
+    """
+    stats = {
+        "cap": int(cap),
+        "fetched": 0,
+        "filled": 0,
+        "stopped": "",
+        "stopped_code": None,
+        "passed": 0,
+    }
+    if cap <= 0 or not jobs:
+        return stats
+    if fetch is None:
+        if page is None:
+            stats["stopped"] = "no-page"
+            return stats
+
+        def fetch(path):
+            return _fetch_in_page(page.latest_tab, path)
+
+    sleeper = sleeper or time.sleep
+    uniform = uniform or random.uniform
+    low, high = float(delay[0]), float(delay[1])
+    if log is None:
+        log = _say
+
+    for job in jobs:
+        if stats["passed"] >= int(daily_count):
+            break
+        needs_fetch = (
+            not stats["stopped"]
+            and stats["fetched"] < int(cap)
+            and job.get("security_id")
+            and not str(job.get("jd") or "").strip()
+        )
+        if needs_fetch:
+            if stats["fetched"] > 0:
+                sleeper(uniform(low, high))
+            path = detail_api_path(str(job.get("security_id") or ""), str(job.get("lid") or ""))
+            data = None
+            try:
+                data = fetch(path)
+            except BossLoginRequired:
+                stats["stopped"] = "login"
+            except BossBlocked as exc:
+                stats["stopped"] = f"code={exc.code}"
+                stats["stopped_code"] = exc.code
+            except Exception as exc:
+                stats["stopped"] = type(exc).__name__
+            stats["fetched"] += 1
+            if not stats["stopped"]:
+                status, text, code = classify_detail_response(data)
+                if status in ("login", "blocked"):
+                    stats["stopped"] = "login" if status == "login" else f"code={code}"
+                    stats["stopped_code"] = code
+                    try:
+                        log(f"[boss] 岗位详情触发 {stats['stopped']}，停止继续拉 JD")
+                    except Exception:
+                        pass
+                elif text:
+                    job["jd"] = text
+                    job["jd_source"] = "detail"
+                    stats["filled"] += 1
+        result = rescore(job)
+        if isinstance(result, dict):
+            job.update(result)
+        if not job.get("excluded") and float(job.get("score") or 0) >= float(threshold):
+            stats["passed"] += 1
+    return stats
 
 
 if __name__ == "__main__":

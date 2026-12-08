@@ -154,6 +154,14 @@ def _card(index: int, job: dict) -> str:
             f"{_esc(reason)}</div>"
         )
 
+    experience = (job.get("experience_check") or {}).get("summary") or ""
+    experience_html = ""
+    if experience:
+        experience_html = (
+            '<div style="font-size:12px;color:#3d4a5c;margin-top:4px;line-height:1.65;">'
+            f"{_esc(experience)}</div>"
+        )
+
     parts = _score_parts(job)
     parts_html = ""
     if parts:
@@ -205,6 +213,7 @@ def _card(index: int, job: dict) -> str:
         </tr></table>
         <div style="font-size:13px;color:#3d4a5c;margin-top:7px;">{meta}</div>
         {reason_html}
+        {experience_html}
         {progress}
         {parts_html}
         <div style="margin-top:11px;">{app_btn}{web_btn}</div>

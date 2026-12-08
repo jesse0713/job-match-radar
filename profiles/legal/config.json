@@ -78,6 +78,48 @@
     "excluded_note": "已排除律所岗位、实习/助理/专员级法务岗、销售与市场运营岗、催收/调解/坐席岗、人力资源与猎头公司、第三方财富管理公司"
   },
 
+  "experience": {
+    "_note": "法务画像的真实履历。没有甲方企业法务/合规岗位头衔。律所经历默认不算企业法务。年限向下取整；null 表示只承认做过。改 held 即可，不用改代码。",
+    "_ambiguous": [
+      "企业法务：本人已确认，律所 / 外部法律顾问不算「企业法务 / 公司法务 / 企业法律顾问 / 甲方法务」。",
+      "合规岗位：银行阶段执行过销售合规和投资者适当性，股权公司写过合规运转，律所做过合规风险分析，都不是合规岗位。默认不认「合规经验 / N年以上合规工作经验」。投资者适当性、销售合规按正文单独承认。",
+      "反洗钱：只出现在求职定位，工作经历没有主办反洗钱的描述。默认不认。",
+      "保险：服务过保险机构客户，没有在保险公司任职。默认不认保险行业经验。",
+      "私募：本人已确认，股权投资副总经理 2017.08-2019.11 算私募 / 私募基金 / 私募股权，约 2 年。3年以上不认。",
+      "证券：本人已确认，同一段标准化证券投资算证券 / 证券行业 / 证券投资，约 2 年。3年以上不认。证券从业、证券公司任职仍不认。家族办公室那段不加进来。",
+      "贷后：本人已确认，律所承办银行不良（2019.12-2022.07 与 2023.08-2024.05）算贷后 / 贷后管理 / 债权处置 / 不良资产处置 / 催收处置，约 3 年。贷后法务岗位、公司贷后法务仍不认。家族办公室那段不加进来。",
+      "家族信托年限：家族办公室 2022.07-2023.08 约 1 年，只计家族办公室 / 家族信托 / 跨境。高净值的 7 年仍来自银行私人银行，不改成 1 年。",
+      "法律顾问：外部常年法律顾问算有；「企业法律顾问 / 甲方法务」不算。"
+    ],
+    "years_total": 16,
+    "held": [
+      {"id": "finance", "label": "金融", "years": 16, "kind": "industry"},
+      {"id": "bank", "label": "银行", "years": 7, "kind": "industry"},
+      {"id": "financial_institution", "label": "金融机构（银行任职）", "years": 7, "kind": "industry"},
+      {"id": "private_banking", "label": "私人银行", "years": 7, "kind": "function"},
+      {"id": "wealth", "label": "财富管理", "years": 7, "kind": "function"},
+      {"id": "high_net_worth", "label": "高净值客户", "years": 7, "kind": "function"},
+      {"id": "investment_advisor", "label": "投资顾问", "years": 7, "kind": "role"},
+      {"id": "financial_product", "label": "金融产品", "years": 7, "kind": "function"},
+      {"id": "investor_suitability", "label": "投资者适当性", "years": 7, "kind": "function"},
+      {"id": "sales_compliance", "label": "销售合规", "years": 7, "kind": "function"},
+      {"id": "equity_investment", "label": "股权投资", "years": 2, "kind": "industry"},
+      {"id": "pe_fund", "label": "私募/私募基金/私募股权", "years": 2, "kind": "industry"},
+      {"id": "securities", "label": "证券/证券行业", "years": 2, "kind": "industry"},
+      {"id": "securities_investment", "label": "证券投资", "years": 2, "kind": "function"},
+      {"id": "lawyer", "label": "律师/律所", "years": 5, "kind": "role"},
+      {"id": "litigation", "label": "诉讼", "years": 5, "kind": "function"},
+      {"id": "contract_review", "label": "合同审查", "years": 5, "kind": "function"},
+      {"id": "external_counsel", "label": "法律顾问（外部）", "years": 5, "kind": "role"},
+      {"id": "npl", "label": "不良资产处置/贷后", "years": 3, "kind": "function"},
+      {"id": "debt_restructuring", "label": "债务重组", "years": 3, "kind": "function"},
+      {"id": "family_office", "label": "家族办公室", "years": 1, "kind": "industry"},
+      {"id": "family_trust", "label": "家族信托", "years": 1, "kind": "function"},
+      {"id": "cross_border", "label": "跨境资产安排", "years": 1, "kind": "function"},
+      {"id": "people_management", "label": "团队管理（含2017-2019副总经理）", "years": 5, "kind": "function"}
+    ]
+  },
+
   "role_families": {
     "legal_head": {
       "label": "法务/合规一号位",
