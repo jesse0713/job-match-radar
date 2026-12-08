@@ -25,6 +25,8 @@
     ],
     "block_retries": 1,
     "login_wait_seconds": 300,
+    "experience_detail_cap": 12,
+    "_experience_detail_note": "列表接口没有 JD 正文。搜索阶段没有出现 code=13/35/36/37、掉登录或校验页时，才对已经过分数线的岗位用页面内 fetch 拉详情，最多 12 次，间隔与关键词相同，一遇风控就停并且不重试。设为 0 则只靠列表字段核对经验。",
     "_note": "工作日 12:30 跑一次、发一封；周末不发。skip_when_no_new=true 时，当天没有新岗位就不发信（只在日志里记 SKIP），避免空邮件。catchup_time 是晚间补跑：只有午间因环境 token 失败才再试一次，成功或 SKIP:no-new 不会跑。"
   },
   "keywords": {
@@ -68,6 +70,45 @@
     "relocation": "全国均可",
     "target": "优先：AI、云和大数据厂商的金融行业解决方案、售前、业务架构与前沿部署；其次：银行或保险系科技子公司的财富科技、智能投顾和私行数字化",
     "excluded_note": "已排除纯软件开发与算法岗、没有金融业务域的通用AI应用、保险公司主体的销售管理，以及非金融的智算、数据中心和通用云基础设施方案"
+  },
+  "experience": {
+    "_note": "本人实际做过的事，只用于经验门槛。年限按简历起止向下取整。years 为 null 表示简历没把这段单独写出几年：只承认做过，不承认「N年以上」。要改口，改 held 即可，不用改代码；别名写在 aliases，和代码目录里的同 id 会合并。没有列入 held 的角色默认不认。",
+    "_ambiguous": [
+      "售前：2019-2021 支行把财富产品的售前/售中/售后写成了 SOP，那是行内销售流程，不是厂商售前。默认不认。",
+      "解决方案 / 业务架构：简介自称业务架构师，任职头衔没有这两个名字。默认不认。",
+      "产品经理：2013.11-2016.1 同一段里写了总行私人银行投资顾问和分行私人银行部产品经理，年限没拆开，且是财富产品不是互联网/ToB 产品经理。默认不认。",
+      "项目管理：只认 2008.7-2010.1 的软件项目经理（约 1.5 年，简介写 2 年）。之后的「项目落地」不计入。",
+      "大模型：简介是关注并推动应用场景，没有单独的大模型项目交付任职。默认不认。",
+      "信息技术：2010.2-2013.10 同一段含创新业务部负责人和营业部信息技术部总经理，年限没拆开。只认做过，不认 N 年以上。",
+      "家族信托 / 跨境：私行期间做过，不是单独任职，年限不单列。",
+      "合规：支行内控合规专项是一次治理项目，不是合规岗位。默认不认。",
+      "销售：做过财富产品销售；销售管理部总经理助理大约 8 个月。通用「销售经验」不认，只单列这 0.5 年销售管理。",
+      "ToB / SaaS：没有厂商侧 ToB 或 SaaS 任职。默认不认。"
+    ],
+    "years_total": 18,
+    "held": [
+      {"id": "finance", "label": "金融", "years": 16, "kind": "industry"},
+      {"id": "financial_institution", "label": "金融机构（证券/银行/保险任职）", "years": 16, "kind": "industry"},
+      {"id": "bank", "label": "银行", "years": 10, "kind": "industry",
+       "aliases": ["银行零售", "零售银行", "零售金融"]},
+      {"id": "private_banking", "label": "私人银行", "years": 5, "kind": "function"},
+      {"id": "wealth", "label": "财富管理", "years": 7, "kind": "function"},
+      {"id": "high_net_worth", "label": "高净值客户", "years": 5, "kind": "function"},
+      {"id": "investment_advisor", "label": "投资顾问", "years": 3, "kind": "role"},
+      {"id": "securities", "label": "证券", "years": 3, "kind": "industry"},
+      {"id": "insurance", "label": "保险", "years": 1, "kind": "industry"},
+      {"id": "securities_it", "label": "信息技术（证券营业部）", "years": null, "kind": "function"},
+      {"id": "asset_management", "label": "资管", "years": null, "kind": "function"},
+      {"id": "financial_product", "label": "金融产品", "years": null, "kind": "function"},
+      {"id": "family_trust", "label": "家族信托", "years": null, "kind": "function"},
+      {"id": "cross_border", "label": "跨境金融", "years": null, "kind": "function"},
+      {"id": "digitalization", "label": "数字化", "years": 6, "kind": "function"},
+      {"id": "project_management", "label": "项目管理（软件项目）", "years": 1.5, "kind": "role"},
+      {"id": "software_dev", "label": "软件开发", "years": 1.5, "kind": "role"},
+      {"id": "software_delivery", "label": "软件交付", "years": 1.5, "kind": "function"},
+      {"id": "people_management", "label": "团队管理", "years": 10, "kind": "function"},
+      {"id": "sales_management", "label": "销售管理", "years": 0.5, "kind": "role"}
+    ]
   },
   "role_families": {
     "solution": {

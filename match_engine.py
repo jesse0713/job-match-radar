@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import experience
 import settings
 
 BASE = Path(__file__).resolve().parent
@@ -132,6 +133,7 @@ def hard_exclude(job: dict) -> str | None:
         if high < floor * 0.7:
             return f"薪资明显低于{floor}K下限"
 
+    # 经验门槛不在这里做：要先算出匹配分，才能只统计「本来会推送、因经验被拿下」的条数。
     return None
 
 
@@ -139,7 +141,10 @@ def score_job(job: dict) -> dict:
     """返回 {'score': float, 'parts': {...}, 'reasons': [...], 'excluded': str|None}"""
     title = job.get("title", "")
     company = job.get("company", "")
-    blob = " ".join([title, company, " ".join(job.get("tags", []) or []), job.get("desc", "") or ""])
+    blob = " ".join([
+        title, company, " ".join(job.get("tags", []) or []),
+        job.get("desc", "") or "", job.get("jd", "") or "",
+    ])
     sc = CFG["scoring"]
     parts: dict[str, float] = {}
     reasons: list[str] = []
@@ -257,7 +262,41 @@ def score_job(job: dict) -> dict:
         total = round(total * floor_factor, 1)
         reasons.append("业务域相关度偏低（降权）")
 
-    return {"score": total, "parts": parts, "reasons": reasons, "excluded": None}
+    # 经验门槛：硬性对不上就排除（分数先留着，方便统计「本来过线」的条数）。
+    # 优先/加分/更佳只扣少量分，不写进 excluded。
+    exp = experience.evaluate_experience(job, CFG)
+    job["experience_check"] = exp
+    if exp.get("exclude_reason"):
+        reasons.append(exp["exclude_reason"])
+        return {
+            "score": total, "parts": parts, "reasons": reasons,
+            "excluded": exp["exclude_reason"], "experience_check": exp,
+        }
+    if exp.get("penalty"):
+        total = round(max(0.0, total - float(exp["penalty"])), 1)
+        if exp.get("penalty_reason"):
+            reasons.append(exp["penalty_reason"])
+
+    return {
+        "score": total, "parts": parts, "reasons": reasons,
+        "excluded": None, "experience_check": exp,
+    }
+
+
+def count_experience_drops(jobs: list[dict], min_score: float | None = None) -> int:
+    """本来能过推送线、只因硬性经验不符被拿下的条数。"""
+    floor = CFG["scoring"]["min_score_to_push"] if min_score is None else min_score
+    dropped = 0
+    for job in jobs:
+        if not str(job.get("excluded") or "").startswith("经验不符"):
+            continue
+        try:
+            score = float(job.get("score") or 0)
+        except (TypeError, ValueError):
+            score = 0.0
+        if score >= float(floor):
+            dropped += 1
+    return dropped
 
 
 def rank(jobs: list[dict], limit: int | None = None) -> list[dict]:

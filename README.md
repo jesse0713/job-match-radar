@@ -227,6 +227,8 @@ python watchdog.py --profile legal                     # 法务画像的看门�
 | `search.keyword_delay_seconds` | 关键词之间的随机停顿区间（秒） |
 | `search.block_retries` | 单个关键词被风控后重试几次（默认 1） |
 | `search.city_allow` | 城市白名单，如 `["北京","上海"]`；不配则保持 BOSS 的全国口径 |
+| `search.experience_detail_cap` | 过线岗位最多再拉几条 JD 正文（默认 12，0 表示不拉）。遇风控即停 |
+| `experience.held` | 这份简历实际做过的角色 / 行业 / 职能和年限。硬性经验要求按这里核对 |
 | `keywords.core` / `.extra` | 搜索关键词；`extra` 每天轮换一个，扩大覆盖面 |
 | `candidate_profile.summary` | 邮件里「匹配依据」的一句话说明 |
 | `candidate_profile.excluded_note` | 邮件里「已排除……」那句话，各画像可不同 |
@@ -254,6 +256,13 @@ python watchdog.py --profile legal                     # 法务画像的看门�
 6. 公司为传统金融机构主体（`exclude_finance_entity=false` 时跳过）
 7. 公司名命中 `exclude.company_block`（如律师事务所）
 8. 薪资上限低于 `min_salary_k`
+
+打完分之后还有一道**经验门槛**（`experience.held`，按简历写明的角色 / 行业 / 职能和年限，可直接改配置）：
+
+- 描述里出现硬性的角色、行业、职能，或「N 年以上某段经验」，画像里没有、或年限不够：**不推送**。岗位名和技能标签不算要求。
+- 「优先 / 加分 / 更佳」只扣 3 分，最多扣 6 分，不排除。
+- 列表接口的 `desc` 只是行业名。搜索阶段没有 code=13/35/36/37、也没有掉登录或校验页时，才对**已经过分数线**的岗位用页面内 `fetch` 拉详情正文，最多 `search.experience_detail_cap` 次（默认 12），间隔与关键词相同；一遇风控就停、不重试。设为 0 则只靠列表字段。
+- 日志里的 `experience_dropped` 是「分数已经过线、只因经验不符被拿下」的条数；邮件里也会写一句。过线并推送的卡片会标出识别到的经验要求，以及有没有对上。
 
 通过后按六维累加：
 
@@ -301,7 +310,8 @@ python watchdog.py --profile legal                     # 法务画像的看门�
 ├── config.json          # 策略配置（关键词、搜索节奏、排除规则、权重、阈值）
 ├── profiles/legal/      # 法务合规画像：只覆盖与基础配置不同的键
 ├── settings.py          # 配置加载：基础 config.json + 画像覆盖、画像产物隔离
-├── match_engine.py      # 硬性排除 + 六维打分 + 排序
+├── match_engine.py      # 硬性排除 + 六维打分 + 经验门槛 + 排序
+├── experience.py        # 经验要求解析：硬性不符不推，优先只扣分
 ├── links.py             # BOSS 手机网页 + H5 分享页 + APP 深链
 ├── test_links.py        # 链接、采集解析、邮件渲染回归 + 无旧站点残留守卫
 ├── collect.py           # BOSS 采集（真实搜索页监听 + DOM 兜底 + 登录态判定）

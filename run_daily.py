@@ -272,6 +272,45 @@ def _notes(diag: dict, fresh: list[dict]) -> list[str]:
     return notes
 
 
+def _enrich_descriptions(page, jobs: list[dict], diag: dict) -> None:
+    """搜索成功之后，只给过了分数线的岗位补 JD 正文。
+
+    列表接口的 desc 是行业名，不是任职要求。详情请求和关键词共用同一档停顿，
+    并且在 code=35/36/37、掉登录、校验页未完成时直接停，不重试。
+    搜索阶段已经出现过这些码，就完全不再打详情。
+    """
+    search_cfg = CFG.get("search") or {}
+    cap = int(search_cfg.get("experience_detail_cap") or 0)
+    if cap <= 0 or not jobs or page is None or not collect.detail_enrich_allowed(diag):
+        diag["experience_detail"] = {
+            "cap": cap,
+            "fetched": 0,
+            "filled": 0,
+            "stopped": "" if collect.detail_enrich_allowed(diag) else "collect_stopped",
+            "passed": 0,
+        }
+        return
+    threshold = float(CFG["scoring"]["min_score_to_push"])
+    qualifying = []
+    for job in jobs:
+        result = match_engine.score_job(job)
+        job.update(result)
+        if not result.get("excluded") and float(result.get("score") or 0) >= threshold:
+            qualifying.append(job)
+    qualifying.sort(key=lambda item: -float(item.get("score") or 0))
+    delay = tuple(search_cfg.get("keyword_delay_seconds") or (3.5, 7.0))
+    diag["experience_detail"] = collect.enrich_job_descriptions(
+        page,
+        qualifying,
+        cap=cap,
+        daily_count=int(search_cfg.get("daily_count") or 10),
+        delay=delay,
+        threshold=threshold,
+        rescore=match_engine.score_job,
+        log=log,
+    )
+
+
 def _phase(phase: str, **extra) -> None:
     """更新看门狗读的运行标记。标记写失败不能影响采集。"""
     try:
@@ -387,7 +426,10 @@ def run(args) -> None:
                 page = latest
 
         _phase("mailing", slot=args.slot)
+        if not args.demo:
+            _enrich_descriptions(page, raw_jobs, diag)
         scored = match_engine.rank(raw_jobs)
+        experience_dropped = match_engine.count_experience_drops(raw_jobs)
         limit = CFG["search"]["daily_count"]
         # demo 只用假数据验证链路，不应被生产去重库挡掉
         fresh = scored[:limit] if args.demo else store.filter_new(scored)[:limit]
@@ -403,8 +445,19 @@ def run(args) -> None:
         elif skip_empty and not fresh:
             result = "SKIP:no-new"
         else:
-            result = mailer.send(fresh, CFG, run_label, dry_run=args.dry_run,
-                                 notes=_notes(diag, fresh))
+            notes = _notes(diag, fresh)
+            if experience_dropped:
+                notes.append(
+                    f"另有 {experience_dropped} 条分数已过线的岗位，因硬性经验要求与简历不符，没有写入这封。"
+                )
+            detail = diag.get("experience_detail") or {}
+            stopped = str(detail.get("stopped") or "")
+            if stopped and stopped not in {"collect_stopped", "no-page"}:
+                notes.append(
+                    "部分岗位没有继续拉 JD 正文（详情接口返回风控或登录校验，已停止，没有重试）。"
+                    "这些岗位只按列表字段核对了经验。"
+                )
+            result = mailer.send(fresh, CFG, run_label, dry_run=args.dry_run, notes=notes)
 
         if not args.dry_run and result.startswith("SENT") and fresh:
             store.remember(fresh, run_tag=f"{datetime.now():%Y-%m-%d} {args.slot}")
@@ -413,7 +466,8 @@ def run(args) -> None:
 
         payload = {
             "slot": args.slot, "collected": len(raw_jobs), "scored_pass": len(scored),
-            "fresh": len(fresh), "mail": result, "diag": diag,
+            "fresh": len(fresh), "experience_dropped": experience_dropped,
+            "mail": result, "diag": diag,
             "top": [{"t": j["title"], "c": j["company"], "s": j["score"]} for j in fresh[:10]],
         }
         # 补跑标记只写在真正发出去的那一轮上。dry-run 不占用当天唯一的补跑机会。
