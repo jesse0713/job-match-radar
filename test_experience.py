@@ -65,9 +65,13 @@ class TestDefaultExperienceGate(unittest.TestCase):
         self.assertIsNone(held["business_architect"])
         self.assertIsNone(held["mini_program"])
         self.assertIsNone(held["digital_product_delivery"])
+        self.assertIsNone(held["llm"])
+        self.assertIsNone(held["llm_delivery"])
+        self.assertIsNone(held["llm_app_dev"])
+        self.assertIsNone(held["vibe_coding"])
         self.assertIsNone(held["securities_it"])
-        for missing in ("presales", "llm", "llm_delivery", "tob_saas", "saas", "bank_tech",
-                        "internet_product", "compliance", "solution_architect"):
+        for missing in ("presales", "tob_saas", "saas", "bank_tech", "internet_product",
+                        "compliance", "solution_architect", "model_training", "algorithm"):
             self.assertNotIn(missing, held)
         self.assertEqual(match_engine.CFG["search"]["experience_detail_cap"], 12)
         self.assertEqual(match_engine.CFG["search"]["min_salary_k"], 50)
@@ -79,7 +83,6 @@ class TestDefaultExperienceGate(unittest.TestCase):
             "必须具备售前经验": "售前",
             "有银行科技部门工作经验": "银行科技",
             "有ToB SaaS从业背景": "ToB SaaS",
-            "需要大模型项目落地经验": "大模型项目落地",
         }
         for sentence, label in cases.items():
             job = _vendor(desc=f"任职要求：{sentence}。负责金融行业大模型方案。")
@@ -161,6 +164,13 @@ class TestDefaultExperienceGate(unittest.TestCase):
             "有小程序开发经验": "小程序",
             "有微信小程序开发经验": "小程序",
             "有数字化产品落地经验": "数字化产品落地",
+            "有大模型项目落地经验": "大模型",
+            "有大模型落地经验": "大模型",
+            "有AIGC项目落地经验": "大模型",
+            "有AI项目落地经验": "大模型",
+            "有大模型应用开发经验": "大模型应用开发",
+            "有AI辅助开发经验": "AI辅助开发",
+            "有vibe coding经验": "AI辅助开发",
         }
         for sentence, label in pushed.items():
             job = _vendor(desc=f"任职要求：{sentence}。{filler}")
@@ -172,10 +182,11 @@ class TestDefaultExperienceGate(unittest.TestCase):
 
         blocked = {
             "需要3年以上产品经理经验": "产品经理",
-            "需要大模型项目落地经验": "大模型",
-            "有大模型落地经验": "大模型",
-            "有AIGC项目落地经验": "大模型",
-            "有AI项目落地经验": "大模型",
+            "需要5年以上大模型经验": "未写明年限",
+            "有模型微调经验": "微调",
+            "有模型训练经验": "模型训练",
+            "有预训练经验": "预训练",
+            "有算法经验": "算法",
             "需要有互联网产品经理经验": "互联网/ToB产品",
             "有ToB产品经验": "互联网/ToB产品",
             "有SaaS产品经验": "互联网/ToB产品",
@@ -236,10 +247,15 @@ class TestLegalExperienceGate(unittest.TestCase):
         self.assertEqual(match_engine.CFG["experience"]["years_total"], 16)
         self.assertEqual(held["lawyer"], 5)
         self.assertEqual(held["bank"], 7)
+        self.assertEqual(held["pe_fund"], 2)
+        self.assertEqual(held["people_management"], 5)
         self.assertNotIn("inhouse_legal", held)
         self.assertNotIn("compliance", held)
         self.assertNotIn("product_manager", held)
         self.assertNotIn("project_management", held)
+        self.assertNotIn("llm", held)
+        self.assertNotIn("llm_delivery", held)
+        self.assertNotIn("vibe_coding", held)
         self.assertEqual(match_engine.CFG["search"]["min_salary_k"], 35)
         self.assertEqual(match_engine.CFG["scoring"]["min_score_to_push"], 60)
         self.assertEqual(match_engine.CFG["search"]["experience_detail_cap"], 12)
@@ -275,14 +291,32 @@ class TestLegalExperienceGate(unittest.TestCase):
         self.assertIn("合规", result["excluded"] or "")
         self.assertFalse(_pushed(job))
 
-    def test_priority_does_not_exclude(self):
+    def test_private_fund_years_and_priority(self):
         filler = "负责银行合同与诉讼，覆盖私募基金业务。"
         base = match_engine.score_job(_legal_director(desc=filler))
         soft = match_engine.score_job(_legal_director(desc=filler + "有私募经验者优先。"))
         self.assertIsNone(soft["excluded"], soft)
-        self.assertEqual(round(base["score"] - soft["score"], 1), 3.0)
+        self.assertEqual(soft["score"], base["score"])
+        self.assertNotIn("优先未覆盖", soft["experience_check"]["summary"])
+        self.assertIn("私募", soft["experience_check"]["summary"])
         self.assertGreaterEqual(soft["score"], 60)
         self.assertTrue(_pushed(_legal_director(desc=filler + "有私募经验者优先。")))
+
+        two_years = _legal_director(
+            desc=filler + "任职要求：需要2年以上私募基金工作经验。",
+        )
+        met = match_engine.score_job(dict(two_years))
+        self.assertIsNone(met["excluded"], met)
+        self.assertGreaterEqual(met["score"], 60, met)
+        self.assertTrue(_pushed(two_years))
+
+        three_years = _legal_director(
+            desc=filler + "任职要求：需要3年以上私募经验。",
+        )
+        missed = match_engine.score_job(dict(three_years))
+        self.assertIn("私募", missed["excluded"] or "")
+        self.assertIn("简历约2年", missed["excluded"] or "")
+        self.assertFalse(_pushed(three_years))
 
     def test_duty_text_alone_does_not_invent_a_requirement(self):
         job = _legal_director()
