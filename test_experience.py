@@ -60,6 +60,8 @@ class TestDefaultExperienceGate(unittest.TestCase):
         self.assertEqual(match_engine.CFG["experience"]["years_total"], 18)
         self.assertEqual(held["bank"], 10)
         self.assertEqual(held["project_management"], 2)
+        self.assertEqual(held["securities"], 3)
+        self.assertEqual(held["securities_firm"], 3)
         self.assertEqual(held["product_manager"], 2)
         self.assertIsNone(held["solution"])
         self.assertIsNone(held["business_architect"])
@@ -248,7 +250,16 @@ class TestLegalExperienceGate(unittest.TestCase):
         self.assertEqual(held["lawyer"], 5)
         self.assertEqual(held["bank"], 7)
         self.assertEqual(held["pe_fund"], 2)
+        self.assertEqual(held["securities"], 2)
+        self.assertEqual(held["securities_investment"], 2)
+        self.assertEqual(held["npl"], 3)
+        self.assertEqual(held["family_office"], 1)
+        self.assertEqual(held["family_trust"], 1)
+        self.assertEqual(held["cross_border"], 1)
+        self.assertEqual(held["high_net_worth"], 7)
         self.assertEqual(held["people_management"], 5)
+        self.assertNotIn("securities_firm", held)
+        self.assertNotIn("post_loan_legal", held)
         self.assertNotIn("inhouse_legal", held)
         self.assertNotIn("compliance", held)
         self.assertNotIn("product_manager", held)
@@ -317,6 +328,59 @@ class TestLegalExperienceGate(unittest.TestCase):
         self.assertIn("私募", missed["excluded"] or "")
         self.assertIn("简历约2年", missed["excluded"] or "")
         self.assertFalse(_pushed(three_years))
+
+    def test_securities_industry_is_two_years_and_firm_employment_is_not(self):
+        filler = "负责银行合同与诉讼。"
+        for sentence in ("有证券行业经验", "有2年证券经验", "需要2年以上证券经验", "有证券投资经验"):
+            job = _legal_director(desc=f"{filler}任职要求：{sentence}。")
+            result = match_engine.score_job(dict(job))
+            self.assertIsNone(result["excluded"], (sentence, result))
+            self.assertGreaterEqual(result["score"], 60, (sentence, result))
+            self.assertTrue(_pushed(job), sentence)
+        too_long = _legal_director(desc=filler + "任职要求：需要3年以上证券经验。")
+        missed = match_engine.score_job(dict(too_long))
+        self.assertIn("证券", missed["excluded"] or "")
+        self.assertIn("简历约2年", missed["excluded"] or "")
+        self.assertFalse(_pushed(too_long))
+        firm = _legal_director(desc=filler + "任职要求：有证券从业经验。")
+        firm_result = match_engine.score_job(dict(firm))
+        self.assertIn("证券从业", firm_result["excluded"] or "")
+        self.assertFalse(_pushed(firm))
+        # 家族办公室仍是 1 年，不把证券年限叠上去。
+        trust = _legal_director(desc=filler + "任职要求：需要2年以上家族信托经验。")
+        self.assertFalse(_pushed(trust))
+
+    def test_post_loan_work_counts_and_inhouse_title_does_not(self):
+        filler = "负责银行不良资产处置与贷后管理。"
+        base = match_engine.score_job(_legal_director(desc=filler))
+        soft = match_engine.score_job(_legal_director(
+            desc=filler + "有不良资产处置或贷后经验者优先。",
+        ))
+        self.assertIsNone(soft["excluded"], soft)
+        self.assertEqual(soft["score"], base["score"])
+        self.assertNotIn("优先未覆盖", soft["experience_check"]["summary"])
+        self.assertGreaterEqual(soft["score"], 60)
+
+        two_years = _legal_director(desc=filler + "任职要求：需要2年以上贷后经验。")
+        met = match_engine.score_job(dict(two_years))
+        self.assertIsNone(met["excluded"], met)
+        self.assertGreaterEqual(met["score"], 60, met)
+        self.assertTrue(_pushed(two_years))
+
+        for sentence in ("有贷后法务岗位经验", "有公司贷后法务经验", "需要贷后法务岗位经验"):
+            job = _legal_director(desc=f"{filler}任职要求：{sentence}。")
+            result = match_engine.score_job(dict(job))
+            self.assertTrue(str(result["excluded"] or "").startswith("经验不符"), (sentence, result))
+            self.assertIn("贷后法务", result["excluded"], (sentence, result))
+            self.assertFalse(_pushed(job), sentence)
+
+    def test_owner_securities_firm_employment_still_counts(self):
+        _use(None)
+        job = _vendor(desc="任职要求：有证券从业经验。负责金融行业大模型方案。")
+        result = match_engine.score_job(dict(job))
+        self.assertIsNone(result["excluded"], result)
+        self.assertGreaterEqual(result["score"], 50, result)
+        self.assertTrue(_pushed(job))
 
     def test_duty_text_alone_does_not_invent_a_requirement(self):
         job = _legal_director()

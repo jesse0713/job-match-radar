@@ -96,6 +96,7 @@
       {"id": "high_net_worth", "label": "高净值客户", "years": 5, "kind": "function"},
       {"id": "investment_advisor", "label": "投资顾问", "years": 3, "kind": "role"},
       {"id": "securities", "label": "证券", "years": 3, "kind": "industry"},
+      {"id": "securities_firm", "label": "证券从业（证券公司任职）", "years": 3, "kind": "industry"},
       {"id": "insurance", "label": "保险", "years": 1, "kind": "industry"},
       {"id": "securities_it", "label": "信息技术（证券营业部）", "years": null, "kind": "function"},
       {"id": "asset_management", "label": "资管", "years": null, "kind": "function"},
