@@ -59,9 +59,15 @@ class TestDefaultExperienceGate(unittest.TestCase):
         held = {item["id"]: item.get("years") for item in match_engine.CFG["experience"]["held"]}
         self.assertEqual(match_engine.CFG["experience"]["years_total"], 18)
         self.assertEqual(held["bank"], 10)
-        self.assertEqual(held["project_management"], 1.5)
+        self.assertEqual(held["project_management"], 2)
+        self.assertEqual(held["product_manager"], 2)
+        self.assertIsNone(held["solution"])
+        self.assertIsNone(held["business_architect"])
+        self.assertIsNone(held["mini_program"])
+        self.assertIsNone(held["digital_product_delivery"])
         self.assertIsNone(held["securities_it"])
-        for missing in ("presales", "solution", "product_manager", "llm", "llm_delivery", "tob_saas", "bank_tech"):
+        for missing in ("presales", "llm", "llm_delivery", "tob_saas", "saas", "bank_tech",
+                        "internet_product", "compliance", "solution_architect"):
             self.assertNotIn(missing, held)
         self.assertEqual(match_engine.CFG["search"]["experience_detail_cap"], 12)
         self.assertEqual(match_engine.CFG["search"]["min_salary_k"], 50)
@@ -103,13 +109,14 @@ class TestDefaultExperienceGate(unittest.TestCase):
         unmet = _vendor(desc="任职要求：需要3年以上项目管理经验。负责金融行业大模型方案。")
         unmet_result = match_engine.score_job(dict(unmet))
         self.assertIn("项目管理", unmet_result["excluded"] or "")
-        self.assertIn("1.5", unmet_result["excluded"] or "")
+        self.assertIn("简历约2年", unmet_result["excluded"] or "")
         self.assertFalse(_pushed(unmet))
 
-        met = _vendor(desc="任职要求：需要1年以上项目管理经验。负责金融行业大模型方案。")
+        met = _vendor(desc="任职要求：需要2年以上项目管理经验。负责金融行业大模型方案。")
         met_result = match_engine.score_job(dict(met))
         self.assertIsNone(met_result["excluded"], met_result)
         self.assertGreaterEqual(met_result["score"], 50)
+        self.assertTrue(_pushed(met))
 
         total_ok = _vendor(desc="任职要求：10年以上工作经验。负责金融行业大模型方案。")
         self.assertTrue(_pushed(total_ok))
@@ -144,6 +151,49 @@ class TestDefaultExperienceGate(unittest.TestCase):
         result = match_engine.score_job(dict(job))
         self.assertIsNone(result["excluded"], result)
         self.assertGreaterEqual(result["score"], 50)
+
+    def test_owner_confirmed_solution_product_and_miniprogram(self):
+        filler = "负责金融行业大模型方案。"
+        pushed = {
+            "有解决方案经验": "解决方案",
+            "有业务架构经验": "业务架构",
+            "有产品经理经验": "产品经理",
+            "有小程序开发经验": "小程序",
+            "有微信小程序开发经验": "小程序",
+            "有数字化产品落地经验": "数字化产品落地",
+        }
+        for sentence, label in pushed.items():
+            job = _vendor(desc=f"任职要求：{sentence}。{filler}")
+            result = match_engine.score_job(dict(job))
+            self.assertIsNone(result["excluded"], (sentence, result))
+            self.assertGreaterEqual(result["score"], 50, (sentence, result))
+            self.assertIn(label, result["experience_check"]["summary"])
+            self.assertTrue(_pushed(job), sentence)
+
+        blocked = {
+            "需要3年以上产品经理经验": "产品经理",
+            "需要大模型项目落地经验": "大模型",
+            "有大模型落地经验": "大模型",
+            "有AIGC项目落地经验": "大模型",
+            "有AI项目落地经验": "大模型",
+            "需要有互联网产品经理经验": "互联网/ToB产品",
+            "有ToB产品经验": "互联网/ToB产品",
+            "有SaaS产品经验": "互联网/ToB产品",
+            "必须具备售前经验": "售前",
+            "有ToB SaaS从业背景": "ToB SaaS",
+        }
+        for sentence, label in blocked.items():
+            job = _vendor(desc=f"任职要求：{sentence}。{filler}")
+            result = match_engine.score_job(dict(job))
+            self.assertTrue(str(result["excluded"] or "").startswith("经验不符"), (sentence, result))
+            self.assertIn(label, result["excluded"], (sentence, result))
+            self.assertFalse(_pushed(job), sentence)
+
+        # 年限没写明的解决方案，不能靠「做过」去认「3年以上」。
+        years_unknown = _vendor(desc="任职要求：需要3年以上解决方案经验。负责金融行业大模型方案。")
+        unknown = match_engine.score_job(dict(years_unknown))
+        self.assertIn("未写明年限", unknown["excluded"] or "")
+        self.assertFalse(_pushed(years_unknown))
 
     def test_same_role_uses_the_title_and_duty_lines_do_not(self):
         same = _vendor(desc="任职要求：3年以上同岗位经验。负责金融行业大模型方案。")

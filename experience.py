@@ -56,7 +56,12 @@ _YEAR_LEAD_RE = re.compile(
 # 画像 held 里没有的 id，一律当候选人没有。年限写在画像里，不写在这里。
 CATALOG = [
     {"id": "product_manager", "kind": "role", "label": "产品经理",
-     "aliases": ["产品经理", "产品负责人", "产品管理", "产品策划"]},
+     "aliases": ["财富产品经理", "金融产品经理", "私人银行产品经理", "理财产品经理",
+                 "产品经理", "产品负责人", "产品管理", "产品策划"]},
+    # 比「产品经理」更长，避免财富产品经理经历去认互联网 / ToB / SaaS 产品岗。
+    {"id": "internet_product", "kind": "role", "label": "互联网/ToB产品",
+     "aliases": ["互联网产品经理", "互联网产品", "tob产品经理", "tob产品",
+                 "saas产品经理", "saas产品", "b端产品经理", "b端产品"]},
     {"id": "presales", "kind": "role", "label": "售前",
      "aliases": ["售前顾问", "售前工程师", "售前咨询", "售前"]},
     {"id": "solution", "kind": "role", "label": "解决方案",
@@ -82,9 +87,16 @@ CATALOG = [
     {"id": "saas", "kind": "industry", "label": "SaaS",
      "aliases": ["saas"]},
     {"id": "llm_delivery", "kind": "function", "label": "大模型项目落地",
-     "aliases": ["大模型项目落地", "大模型应用落地", "大模型落地", "大模型项目"]},
+     "aliases": ["大模型项目落地", "大模型应用落地", "大模型落地", "大模型项目",
+                 "aigc项目落地", "aigc落地", "ai项目落地"]},
     {"id": "llm", "kind": "function", "label": "大模型",
-     "aliases": ["人工智能大模型", "大模型", "llm"]},
+     "aliases": ["人工智能大模型", "生成式ai", "大模型", "aigc", "llm"]},
+    # 小程序 / 网站和数字化产品落地是另一类交付，不能拿来认大模型或 AIGC。
+    {"id": "mini_program", "kind": "function", "label": "小程序/网站",
+     "aliases": ["微信小程序开发", "微信小程序", "小程序开发", "小程序",
+                 "网站开发", "网站建设", "网页开发"]},
+    {"id": "digital_product_delivery", "kind": "function", "label": "数字化产品落地",
+     "aliases": ["数字化产品落地", "数字化产品"]},
     {"id": "bank_tech", "kind": "function", "label": "银行科技",
      "aliases": ["银行科技部门", "银行信息科技", "银行科技部", "银行科技", "银行it", "行内科技"]},
     {"id": "inhouse_legal", "kind": "role", "label": "企业法务",
