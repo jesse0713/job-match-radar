@@ -2,12 +2,22 @@
 """经验门槛：硬性要求对不上就不推，优先只扣分。不启动浏览器。"""
 from __future__ import annotations
 
+import argparse
+import json
+import os
+import sqlite3
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 import collect
+import experience
 import mailer
 import match_engine
+import run_daily
 import settings
+import store
 
 
 def _use(profile: str | None):
@@ -69,11 +79,11 @@ class TestDefaultExperienceGate(unittest.TestCase):
         self.assertIsNone(held["digital_product_delivery"])
         self.assertIsNone(held["llm"])
         self.assertIsNone(held["llm_delivery"])
-        self.assertIsNone(held["llm_app_dev"])
         self.assertIsNone(held["vibe_coding"])
         self.assertIsNone(held["securities_it"])
         for missing in ("presales", "tob_saas", "saas", "bank_tech", "internet_product",
-                        "compliance", "solution_architect", "model_training", "algorithm"):
+                        "compliance", "solution_architect", "model_training", "algorithm",
+                        "llm_app_dev", "ai_dev", "ai_infra"):
             self.assertNotIn(missing, held)
         self.assertEqual(match_engine.CFG["search"]["experience_detail_cap"], 12)
         self.assertEqual(match_engine.CFG["search"]["min_salary_k"], 50)
@@ -167,12 +177,14 @@ class TestDefaultExperienceGate(unittest.TestCase):
             "有微信小程序开发经验": "小程序",
             "有数字化产品落地经验": "数字化产品落地",
             "有大模型项目落地经验": "大模型",
+            "有大模型应用落地经验": "大模型",
             "有大模型落地经验": "大模型",
+            "有大模型经验": "大模型",
             "有AIGC项目落地经验": "大模型",
             "有AI项目落地经验": "大模型",
-            "有大模型应用开发经验": "大模型应用开发",
             "有AI辅助开发经验": "AI辅助开发",
             "有vibe coding经验": "AI辅助开发",
+            "有1年以上软件开发经验": "软件开发",
         }
         for sentence, label in pushed.items():
             job = _vendor(desc=f"任职要求：{sentence}。{filler}")
@@ -194,6 +206,12 @@ class TestDefaultExperienceGate(unittest.TestCase):
             "有SaaS产品经验": "互联网/ToB产品",
             "必须具备售前经验": "售前",
             "有ToB SaaS从业背景": "ToB SaaS",
+            "有大模型应用开发经验": "AI开发",
+            "需要AI开发经验": "AI开发",
+            "具备大模型开发经验": "AI开发",
+            "需要AI应用开发经验": "AI开发",
+            "需要人工智能研发经验": "AI开发",
+            "有AI Infra经验": "AI Infra",
         }
         for sentence, label in blocked.items():
             job = _vendor(desc=f"任职要求：{sentence}。{filler}")
@@ -235,6 +253,62 @@ class TestDefaultExperienceGate(unittest.TestCase):
         self.assertIn("匹配", html)
         self.assertIn("描述已核对", html)
 
+    def test_ai_dev_alias_beats_generic_software_dev(self):
+        model = experience._Model(match_engine.CFG)
+        for phrase in (
+            "AI开发经验", "大模型开发经验", "人工智能开发经验", "AI研发经验",
+            "大模型应用开发经验", "LLM开发经验", "AI应用开发经验",
+        ):
+            verdict, infos = experience._eval_piece(phrase, None, model)
+            ids = [info.get("id") for info in infos]
+            self.assertEqual(verdict, "miss", (phrase, verdict, infos))
+            self.assertIn("ai_dev", ids, (phrase, infos))
+            self.assertNotIn("software_dev", ids, (phrase, infos))
+            self.assertNotIn("llm", ids, (phrase, infos))
+        passed, infos = experience._eval_piece("开发经验", None, model)
+        self.assertEqual(passed, "pass", infos)
+        self.assertEqual(infos[0]["id"], "software_dev")
+        passed, infos = experience._eval_piece("软件开发经验", None, model)
+        self.assertEqual(passed, "pass", infos)
+        self.assertEqual(infos[0]["id"], "software_dev")
+        passed, infos = experience._eval_piece("大模型经验", None, model)
+        self.assertEqual(passed, "pass", infos)
+        self.assertEqual(infos[0]["id"], "llm")
+
+    def test_ai_infra_title_is_rejected_and_plain_solution_title_is_not(self):
+        filler = "负责金融行业大模型方案。"
+        titled = _vendor(
+            title="AI Infra解决方案架构师（金融-大模型）",
+            desc=f"任职要求：有大模型项目落地经验。{filler}",
+        )
+        result = match_engine.score_job(dict(titled))
+        self.assertTrue(str(result["excluded"] or "").startswith("经验不符"), result)
+        self.assertIn("AI Infra", result["excluded"])
+        self.assertFalse(_pushed(titled))
+
+        bare = _vendor(
+            title="AI Infra解决方案架构师（金融-大模型）",
+            desc=filler,
+        )
+        bare_result = match_engine.score_job(dict(bare))
+        self.assertIn("AI Infra", bare_result["excluded"] or "")
+        self.assertFalse(_pushed(bare))
+
+        for sentence in ("需要AI开发经验", "具备AI应用开发经验", "有AI Infra经验"):
+            job = _vendor(
+                title="AI Infra解决方案架构师（金融-大模型）",
+                desc=f"任职要求：{sentence}。{filler}",
+            )
+            missed = match_engine.score_job(dict(job))
+            self.assertTrue(str(missed["excluded"] or "").startswith("经验不符"), (sentence, missed))
+            self.assertFalse(_pushed(job), sentence)
+
+        still = _vendor(desc=f"任职要求：有大模型项目落地经验。{filler}")
+        self.assertTrue(_pushed(still))
+        assisted = _vendor(desc=f"任职要求：有AI辅助开发经验。{filler}")
+        self.assertTrue(_pushed(assisted))
+        self.assertIsNone(match_engine.score_job(dict(assisted))["excluded"])
+
 
 class TestLegalExperienceGate(unittest.TestCase):
     def setUp(self):
@@ -266,6 +340,9 @@ class TestLegalExperienceGate(unittest.TestCase):
         self.assertNotIn("project_management", held)
         self.assertNotIn("llm", held)
         self.assertNotIn("llm_delivery", held)
+        self.assertNotIn("llm_app_dev", held)
+        self.assertNotIn("ai_dev", held)
+        self.assertNotIn("ai_infra", held)
         self.assertNotIn("vibe_coding", held)
         self.assertEqual(match_engine.CFG["search"]["min_salary_k"], 35)
         self.assertEqual(match_engine.CFG["scoring"]["min_score_to_push"], 60)
@@ -489,6 +566,190 @@ class TestDetailFetchBudget(unittest.TestCase):
         }], {"candidate_profile": {}, "mail": {}}, "午间 12:30")
         self.assertNotIn("<script>", html)
         self.assertIn("&lt;script&gt;", html)
+
+
+def _boss_job(raw_id, company, title, security_id, **overrides) -> dict:
+    job = {
+        "source": "boss",
+        "raw_id": raw_id,
+        "job_id": f"boss:{raw_id}",
+        "title": title,
+        "company": company,
+        "salary_text": "60-90K·16薪",
+        "city": "深圳",
+        "scale_text": "10000人以上",
+        "tags": ["银行", "大模型", "财富管理"],
+        "desc": "负责金融行业大模型方案。",
+        "security_id": security_id,
+        "lid": "L",
+        "jd": "",
+    }
+    job.update(overrides)
+    return job
+
+
+_GOOD_JD = (
+    "岗位职责：负责金融行业大模型方案，覆盖银行财富管理与私人银行。"
+    "任职要求：有大模型项目落地经验，有1年以上软件开发经验。"
+    "服务证券客户的数字化项目。"
+)
+
+
+class TestUnverifiedJobsStayUnpushed(unittest.TestCase):
+    def setUp(self):
+        self._match = match_engine.CFG
+        self._daily = run_daily.CFG
+        cfg = settings.load_config(None)
+        match_engine.CFG = cfg
+        run_daily.CFG = cfg
+
+    def tearDown(self):
+        match_engine.CFG = self._match
+        run_daily.CFG = self._daily
+
+    def _args(self, **overrides):
+        values = dict(
+            slot="12:30", dry_run=False, demo=False, keep_open=False,
+            force=True, profile="", catch_up=False,
+        )
+        values.update(overrides)
+        return argparse.Namespace(**values)
+
+    def _run(self, jobs, diag, fetch, db, tmp, send):
+        class Lock:
+            def acquire(self):
+                return None
+
+            def release(self):
+                return None
+
+        with mock.patch.object(store, "DB_PATH", db), \
+             mock.patch.object(collect.time, "sleep"), \
+             mock.patch.object(collect, "_fetch_in_page", side_effect=fetch), \
+             mock.patch.object(run_daily.collect, "chrome_session", return_value=Lock()), \
+             mock.patch.object(run_daily.collect, "attach", return_value=mock.Mock()), \
+             mock.patch.object(run_daily.collect, "close_browser"), \
+             mock.patch.object(run_daily.collect, "active_page", return_value=None), \
+             mock.patch.object(run_daily, "gather", return_value=(jobs, diag)), \
+             mock.patch.object(run_daily.mailer, "send", side_effect=send), \
+             mock.patch.object(run_daily.mailer, "send_alert", return_value="SENT:alert"), \
+             mock.patch.dict(os.environ, {"JOB_LOG_DIR": tmp, "JOB_OUT_DIR": tmp}, clear=False):
+            run_daily.run(self._args())
+
+    def test_skips_pushed_jobs_and_holds_jobs_when_detail_stops(self):
+        old = _boss_job("old", "百度", "金融大模型解决方案总监", "sec-old")
+        kept = _boss_job("kept", "华为云", "金融大模型解决方案架构师", "sec-ok")
+        held = _boss_job("held", "阿里云", "金融大模型解决方案专家", "sec-hold")
+        preview = match_engine.score_job(dict(old))
+        self.assertIsNone(preview["excluded"], preview)
+        self.assertGreaterEqual(preview["score"], 50, preview)
+
+        calls = []
+
+        def fetch(_tab, path):
+            calls.append(path)
+            if "sec-ok" in path:
+                return {"code": 0, "zpData": {"jobInfo": {"postDescription": _GOOD_JD}}}
+            return {"code": 37, "message": "您的环境存在异常"}
+
+        sent = {}
+
+        def send(jobs, cfg, label, dry_run=False, notes=None):
+            sent["jobs"] = list(jobs)
+            sent["notes"] = list(notes or [])
+            return "SENT:test@example.com"
+
+        diag = {
+            "boss": 3, "keywords": [], "blocked": [], "errors": [],
+            "login": None, "verify": False, "circuit": False, "preflight_ok": True,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "jobs.db"
+            with mock.patch.object(store, "DB_PATH", db):
+                store.remember([old], run_tag="yesterday")
+            self._run([old, kept, held], diag, fetch, db, tmp, send)
+            rows = [
+                json.loads(line)
+                for line in (Path(tmp) / "daily.log").read_text(encoding="utf-8").splitlines()
+                if '"mail"' in line
+            ]
+            with mock.patch.object(store, "DB_PATH", db):
+                conn = store.get_conn()
+                pushed_ids = {row[0] for row in conn.execute("SELECT job_id FROM pushed")}
+                conn.close()
+
+        self.assertTrue(calls)
+        self.assertTrue(all("sec-old" not in path for path in calls), calls)
+        self.assertIn("sec-ok", calls[0])
+        self.assertEqual([job["job_id"] for job in sent["jobs"]], ["boss:kept"])
+        self.assertTrue(any("没有拉到 JD" in note for note in sent["notes"]))
+        html = mailer.render_html(
+            sent["jobs"], match_engine.CFG, "午间 12:30", notes=sent["notes"],
+        )
+        footer = html.split("由岗位匹配系统自动生成", 1)[1]
+        self.assertIn("没有拉到 JD", footer)
+        self.assertNotIn("没有拉到 JD", html.split("由岗位匹配系统自动生成", 1)[0])
+        self.assertIn("boss:old", pushed_ids)
+        self.assertIn("boss:kept", pushed_ids)
+        self.assertNotIn("boss:held", pushed_ids)
+        self.assertEqual(rows[-1]["experience_unverified"], 1)
+
+    def test_cap_zero_still_pushes_jobs_without_a_detail_jd(self):
+        job = _boss_job("list", "华为云", "金融大模型解决方案架构师", "sec-list")
+        calls = []
+
+        def fetch(_tab, path):
+            calls.append(path)
+            return {"code": 37, "message": "您的环境存在异常"}
+
+        sent = {}
+
+        def send(jobs, cfg, label, dry_run=False, notes=None):
+            sent["jobs"] = [item["job_id"] for item in jobs]
+            sent["notes"] = list(notes or [])
+            return "SENT:test@example.com"
+
+        diag = {
+            "boss": 1, "keywords": [], "blocked": [], "errors": [],
+            "login": None, "verify": False, "circuit": False, "preflight_ok": True,
+        }
+        search = run_daily.CFG["search"]
+        previous = search["experience_detail_cap"]
+        search["experience_detail_cap"] = 0
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                db = Path(tmp) / "jobs.db"
+                self._run([job], diag, fetch, db, tmp, send)
+                text = (Path(tmp) / "daily.log").read_text(encoding="utf-8")
+                with mock.patch.object(store, "DB_PATH", db):
+                    conn = store.get_conn()
+                    pushed_ids = {row[0] for row in conn.execute("SELECT job_id FROM pushed")}
+                    conn.close()
+        finally:
+            search["experience_detail_cap"] = previous
+        self.assertEqual(calls, [])
+        self.assertEqual(sent["jobs"], ["boss:list"])
+        self.assertFalse(any("没有拉到 JD" in note for note in sent["notes"]))
+        self.assertIn("boss:list", pushed_ids)
+        self.assertIn('"experience_unverified": 0', text)
+
+    def test_demo_still_sends_fixtures_without_live_detail(self):
+        sent = {}
+
+        def send(jobs, cfg, label, dry_run=False, notes=None):
+            sent["jobs"] = list(jobs)
+            sent["notes"] = list(notes or [])
+            return "SENT:dry"
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(run_daily.mailer, "send", side_effect=send), \
+             mock.patch.dict(os.environ, {"JOB_LOG_DIR": tmp, "JOB_OUT_DIR": tmp}, clear=False):
+            run_daily.run(self._args(demo=True, dry_run=True))
+            text = (Path(tmp) / "daily.log").read_text(encoding="utf-8")
+        self.assertTrue(sent["jobs"])
+        self.assertTrue(any(job.get("jd_source") != "detail" for job in sent["jobs"]))
+        self.assertFalse(any("没有拉到 JD" in note for note in sent["notes"]))
+        self.assertIn('"experience_unverified": 0', text)
 
 
 if __name__ == "__main__":

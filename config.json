@@ -26,7 +26,7 @@
     "block_retries": 1,
     "login_wait_seconds": 300,
     "experience_detail_cap": 12,
-    "_experience_detail_note": "列表接口没有 JD 正文。搜索阶段没有出现 code=13/35/36/37、掉登录或校验页时，才对已经过分数线的岗位用页面内 fetch 拉详情，最多 12 次，间隔与关键词相同，一遇风控就停并且不重试。设为 0 则只靠列表字段核对经验。",
+    "_experience_detail_note": "列表接口没有 JD 正文。非演示运行里，搜索阶段没有出现 code=13/35/36/37、掉登录或校验页时，才对已经过分数线、且还没推送过的岗位用页面内 fetch 拉详情，最多 12 次，间隔与关键词相同，一遇风控就停并且不重试。没拉到正文的新岗位先不发、也不记入已推送，下次再试。设为 0 则只靠列表字段核对经验。",
     "_note": "工作日 12:30 跑一次、发一封；周末不发。skip_when_no_new=true 时，当天没有新岗位就不发信（只在日志里记 SKIP），避免空邮件。catchup_time 是晚间补跑：只有午间因环境 token 失败才再试一次，成功或 SKIP:no-new 不会跑。"
   },
   "keywords": {
@@ -78,7 +78,7 @@
       "解决方案 / 业务架构：本人已确认算有。简历没有单独年限，years 为 null，不认「N年以上」。解决方案架构师仍不认。",
       "产品经理：本人已确认算有，约 2 年（2013.11-2016.1 分行私人银行部产品经理）。只认财富/金融产品；互联网产品、ToB产品、SaaS产品不认。",
       "项目管理：本人已确认 2 年，含实习。",
-      "大模型：本人已确认算有应用落地和辅助开发（DeepSeek 做金融机构 KPI 分析站点的输出，以及 vibe coding 的开源项目）。年限未单列，不认「N年以上」。模型训练、微调、预训练、算法不认。小程序和数字化产品落地仍单独计，不能互相替代。",
+      "大模型：本人已确认算有应用落地和辅助开发（DeepSeek 做金融机构 KPI 分析站点的输出，以及 vibe coding 的开源项目）。「有大模型经验 / 了解大模型」只认通用的大模型/LLM/AIGC，年限未单列，不认「N年以上」。不认 AI 开发/研发、大模型应用开发、大模型开发、LLM 开发、AI Infra、模型训练、微调、预训练、算法。小程序和数字化产品落地仍单独计，不能互相替代。",
       "信息技术：2010.2-2013.10 同一段含创新业务部负责人和营业部信息技术部总经理，年限没拆开。只认做过，不认 N 年以上。",
       "家族信托 / 跨境：私行期间做过，不是单独任职，年限不单列。",
       "合规：本人已确认不认。",
@@ -112,7 +112,6 @@
       {"id": "digital_product_delivery", "label": "数字化产品落地", "years": null, "kind": "function"},
       {"id": "llm", "label": "大模型/LLM/AIGC", "years": null, "kind": "function"},
       {"id": "llm_delivery", "label": "大模型应用落地", "years": null, "kind": "function"},
-      {"id": "llm_app_dev", "label": "大模型应用开发", "years": null, "kind": "function"},
       {"id": "vibe_coding", "label": "AI辅助开发", "years": null, "kind": "function"},
       {"id": "software_dev", "label": "软件开发", "years": 1.5, "kind": "role"},
       {"id": "software_delivery", "label": "软件交付", "years": 1.5, "kind": "function"},

@@ -64,6 +64,7 @@ if __name__ == "__main__":
 _BOOT_ERROR: BaseException | None = None
 try:
     import collect
+    import experience
     import links
     import match_engine
     import mailer
@@ -272,8 +273,30 @@ def _notes(diag: dict, fresh: list[dict]) -> list[str]:
     return notes
 
 
+def _drop_already_pushed(jobs: list[dict]) -> list[dict]:
+    """详情预算只花在还没推送过的岗位上。没有 job_id 的夹具仍保留。"""
+    identifiable = [job for job in jobs if job.get("job_id")]
+    if not identifiable:
+        return list(jobs)
+    keep = {job["job_id"] for job in store.filter_new(identifiable)}
+    return [job for job in jobs if not job.get("job_id") or job["job_id"] in keep]
+
+
+def _jd_not_fetched(job: dict) -> bool:
+    """详情预算开着、但这条岗位没有拉到 JD 正文。"""
+    if str(job.get("jd_source") or "") == "detail":
+        return False
+    check = job.get("experience_check")
+    coverage = ""
+    if isinstance(check, dict):
+        coverage = str(check.get("coverage") or "")
+    if not coverage:
+        coverage = experience.coverage_of(job)
+    return coverage in {"list", "none"}
+
+
 def _enrich_descriptions(page, jobs: list[dict], diag: dict) -> None:
-    """搜索成功之后，只给过了分数线的岗位补 JD 正文。
+    """搜索成功之后，只给过了分数线、且还没推送过的岗位补 JD 正文。
 
     列表接口的 desc 是行业名，不是任职要求。详情请求和关键词共用同一档停顿，
     并且在 code=35/36/37、掉登录、校验页未完成时直接停，不重试。
@@ -297,6 +320,7 @@ def _enrich_descriptions(page, jobs: list[dict], diag: dict) -> None:
         job.update(result)
         if not result.get("excluded") and float(result.get("score") or 0) >= threshold:
             qualifying.append(job)
+    qualifying = _drop_already_pushed(qualifying)
     qualifying.sort(key=lambda item: -float(item.get("score") or 0))
     delay = tuple(search_cfg.get("keyword_delay_seconds") or (3.5, 7.0))
     diag["experience_detail"] = collect.enrich_job_descriptions(
@@ -431,8 +455,19 @@ def run(args) -> None:
         scored = match_engine.rank(raw_jobs)
         experience_dropped = match_engine.count_experience_drops(raw_jobs)
         limit = CFG["search"]["daily_count"]
-        # demo 只用假数据验证链路，不应被生产去重库挡掉
-        fresh = scored[:limit] if args.demo else store.filter_new(scored)[:limit]
+        cap = int(search_cfg.get("experience_detail_cap") or 0)
+        experience_unverified = 0
+        # demo 只用假数据验证链路，不应被生产去重库挡掉，也不做详情校验。
+        if args.demo or cap <= 0:
+            fresh = scored[:limit] if args.demo else store.filter_new(scored)[:limit]
+        else:
+            verified = []
+            for job in store.filter_new(scored):
+                if _jd_not_fetched(job):
+                    experience_unverified += 1
+                    continue
+                verified.append(job)
+            fresh = verified[:limit]
 
         # 一条都没采到时，发告警邮件而不是空列表；
         # 采集正常、但当天没有新岗位时默认不发信（只记 SKIP），避免空邮件刷屏。
@@ -452,7 +487,12 @@ def run(args) -> None:
                 )
             detail = diag.get("experience_detail") or {}
             stopped = str(detail.get("stopped") or "")
-            if stopped and stopped not in {"collect_stopped", "no-page"}:
+            if experience_unverified:
+                notes.append(
+                    f"另有 {experience_unverified} 条分数已过线的新岗位，因为没有拉到 JD 正文，"
+                    "这次没有放进邮件，也没有记成已推送，下次运行会再试。"
+                )
+            elif cap <= 0 and stopped and stopped not in {"collect_stopped", "no-page"}:
                 notes.append(
                     "部分岗位没有继续拉 JD 正文（详情接口返回风控或登录校验，已停止，没有重试）。"
                     "这些岗位只按列表字段核对了经验。"
@@ -467,6 +507,7 @@ def run(args) -> None:
         payload = {
             "slot": args.slot, "collected": len(raw_jobs), "scored_pass": len(scored),
             "fresh": len(fresh), "experience_dropped": experience_dropped,
+            "experience_unverified": experience_unverified,
             "mail": result, "diag": diag,
             "top": [{"t": j["title"], "c": j["company"], "s": j["score"]} for j in fresh[:10]],
         }
