@@ -2,8 +2,9 @@
 """经验门槛：用画像里写明的真实履历，核对 JD 里的硬性经验要求。
 
 只看描述文本（``jd`` 正文，或调用方放在 ``desc`` 里的任职要求）。
-岗位名和技能标签不参与这条门槛——标题里的「售前」「法务总监」是在招的岗位，
-不是「候选人必须已经做过」。
+岗位名和技能标签一般不参与这条门槛——标题里的「售前」「法务总监」是在招的岗位，
+不是「候选人必须已经做过」。例外：标题里点到 AI 开发 / AI Infra（本人没做过的职能），
+按硬性经验要求排除。
 
 硬性要求对不上就排除。带「优先 / 加分 / 更佳」的只扣少量分，不排除。
 简历没写清、或自述和任职对不上的能力，不放进画像的 ``held``，这里就当没有。
@@ -74,6 +75,8 @@ CATALOG = [
      "aliases": ["系统架构", "技术架构", "it架构", "架构师"]},
     {"id": "project_management", "kind": "role", "label": "项目管理",
      "aliases": ["项目管理", "项目经理"]},
+    # 「开发经验 / 研发经验」只认裸说法。AI / 大模型开发是更长的另一条，
+    # 不能靠这段把「AI开发经验」认成做过软件开发。
     {"id": "software_dev", "kind": "role", "label": "软件开发",
      "aliases": ["软件开发", "软件研发", "开发经验", "研发经验", "程序员", "编程"]},
     {"id": "fde", "kind": "role", "label": "前沿部署",
@@ -89,12 +92,20 @@ CATALOG = [
     {"id": "llm_delivery", "kind": "function", "label": "大模型应用落地",
      "aliases": ["大模型项目落地", "大模型应用落地", "大模型落地", "大模型项目",
                  "aigc应用落地", "aigc项目落地", "aigc落地", "ai项目落地", "llm应用落地"]},
-    {"id": "llm_app_dev", "kind": "function", "label": "大模型应用开发",
-     "aliases": ["大模型应用开发", "llm应用开发", "大模型开发"]},
+    # 只认「有大模型经验 / 了解大模型」。开发、Infra、训练、算法不能用这条顶上。
     {"id": "llm", "kind": "function", "label": "大模型",
      "aliases": ["人工智能大模型", "生成式ai", "大模型", "aigc", "llm"]},
     {"id": "vibe_coding", "kind": "function", "label": "AI辅助开发",
      "aliases": ["ai辅助开发", "ai辅助编程", "vibecoding", "vibe coding"]},
+    # 默认画像不持有。大模型应用开发并进这里，不再单独用 llm_app_dev 认成「做过」。
+    {"id": "ai_dev", "kind": "role", "label": "AI开发/研发",
+     "aliases": ["人工智能应用开发", "人工智能系统开发", "人工智能开发", "人工智能研发",
+                 "大模型应用开发", "llm应用开发", "大模型开发", "llm开发",
+                 "深度学习开发", "机器学习开发", "智能体开发", "agent开发",
+                 "ai应用开发", "ai系统开发", "ai工程", "ai开发", "ai研发"]},
+    {"id": "ai_infra", "kind": "function", "label": "AI Infra/算力基础设施",
+     "aliases": ["ai基础设施", "算力基础设施", "ai infra", "智算中心", "算力集群",
+                 "gpu集群", "推理优化", "推理加速", "推理引擎", "模型部署", "智算"]},
     # 应用落地和 vibe coding 不能拿来认训练、微调、预训练或算法岗。
     {"id": "model_training", "kind": "function", "label": "模型训练/微调/预训练",
      "aliases": ["大模型微调", "模型微调", "指令微调", "微调",
@@ -378,21 +389,57 @@ def _build_index(cfg: dict) -> tuple[list[tuple[str, str]], dict, dict, float | 
 
 
 def _find_spans(text: str, aliases: list[tuple[str, str]]) -> list[tuple[int, int, str]]:
-    occupied: list[tuple[int, int]] = []
-    found: list[tuple[int, int, str]] = []
+    """最长别名先占位；一样长时靠左的先占。
+
+    「AI开发经验」里既有「AI开发」也有「开发经验」。若短的后缀先占住，
+    软件开发就会把 AI 开发认成已经做过。
+    """
+    occurrences: list[tuple[int, int, int, str]] = []
     for alias, cid in aliases:
+        if not alias:
+            continue
         start = 0
         while True:
             index = text.find(alias, start)
             if index < 0:
                 break
-            end = index + len(alias)
-            if not any(not (end <= left or index >= right) for left, right in occupied):
-                occupied.append((index, end))
-                found.append((index, end, cid))
-                break
+            occurrences.append((len(alias), index, index + len(alias), cid))
             start = index + 1
+    occurrences.sort(key=lambda item: (-item[0], item[1]))
+    occupied: list[tuple[int, int]] = []
+    found: list[tuple[int, int, str]] = []
+    for _length, index, end, cid in occurrences:
+        if any(not (end <= left or index >= right) for left, right in occupied):
+            continue
+        occupied.append((index, end))
+        found.append((index, end, cid))
     return found
+
+
+# 标题里的售前 / 解决方案架构师仍是在招的岗位。这两条是本人明确没做过的职能，
+# 出现在岗位名上就按硬性经验要求排除。
+_TITLE_GATE_IDS = frozenset({"ai_dev", "ai_infra"})
+
+
+def _title_gate_misses(title: str, model: "_Model") -> list[dict]:
+    misses = []
+    seen: set[str] = set()
+    for _start, _end, cid in _find_spans(fold(title), model.aliases):
+        if cid not in _TITLE_GATE_IDS or cid in seen:
+            continue
+        seen.add(cid)
+        if cid in model.held and _years_ok(model.held.get(cid), None):
+            continue
+        label = model.label(cid)
+        misses.append({
+            "label": label,
+            "id": cid,
+            "years_required": None,
+            "years_held": model.held.get(cid),
+            "text": _miss_text(label, None, model.held.get(cid), cid in model.held),
+            "phrase": "岗位名：" + title[:36],
+        })
+    return misses
 
 
 def _remainder(text: str, spans: list[tuple[int, int, str]]) -> str:
@@ -564,11 +611,7 @@ def _empty(job: dict) -> dict:
 
 
 def _summary(matches, soft_misses, penalty: float, coverage: str) -> str:
-    note = {
-        "jd": "描述已核对",
-        "list": "仅列表字段，JD正文未拉取",
-        "none": "没有描述文本",
-    }[coverage]
+    note = _coverage_note(coverage)
     bits = []
     for item in matches:
         required = item.get("years_required")
@@ -586,19 +629,39 @@ def _summary(matches, soft_misses, penalty: float, coverage: str) -> str:
     return f"经验要求：{'；'.join(bits)}（{note}{suffix}）"
 
 
+def _coverage_note(coverage: str) -> str:
+    return {
+        "jd": "描述已核对",
+        "list": "仅列表字段，JD正文未拉取",
+        "none": "没有描述文本",
+    }[coverage]
+
+
 def evaluate_experience(job: dict, cfg: dict) -> dict:
     """核对一条岗位。没有 ``experience`` 配置时不拦截（方便旧测试夹具）。"""
     if not isinstance(cfg.get("experience"), dict):
         return _empty(job)
     text = requirement_text(job)
     coverage = coverage_of(job)
+    model = _Model(cfg)
+    title_misses = _title_gate_misses(str(job.get("title") or ""), model)
     if not text or not re.search(r"经验|背景|经历", text):
         result = _empty(job)
         result["coverage"] = coverage
-        result["summary"] = _summary([], [], 0.0, coverage)
+        if title_misses:
+            result["hard_misses"] = title_misses
+            result["exclude_reason"] = "经验不符：" + "、".join(
+                item["text"] for item in title_misses[:3]
+            )
+            result["summary"] = (
+                "经验要求："
+                + "；".join(item["text"] for item in title_misses[:3])
+                + f"（{_coverage_note(coverage)}）"
+            )
+        else:
+            result["summary"] = _summary([], [], 0.0, coverage)
         return result
 
-    model = _Model(cfg)
     matches: list[dict] = []
     hard_misses: list[dict] = []
     soft_misses: list[dict] = []
@@ -643,6 +706,13 @@ def evaluate_experience(job: dict, cfg: dict) -> dict:
             if key not in seen_hard:
                 seen_hard.add(key)
                 hard_misses.append(info)
+
+    for info in title_misses:
+        key = info.get("label") or ""
+        if key in seen_hard:
+            continue
+        seen_hard.add(key)
+        hard_misses.append(info)
 
     penalty = 0.0
     penalty_reason = ""

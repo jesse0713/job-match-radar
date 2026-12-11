@@ -414,7 +414,11 @@ class TestRunOrchestration(unittest.TestCase):
             "login": None, "verify": False, "circuit": False,
             "chrome_restarts": 0, "chrome_lost": False,
         }
-        job = {"title": "解决方案总监", "company": "阿里云", "score": 90, "job_id": "j1"}
+        job = {
+            "title": "解决方案总监", "company": "阿里云", "score": 90, "job_id": "j1",
+            "jd_source": "detail",
+            "jd": "负责金融行业解决方案，任职要求已在详情正文中核对。这段文字超过四十个字，表示 JD 已经拉到。",
+        }
 
         def attach():
             events.append("attach")

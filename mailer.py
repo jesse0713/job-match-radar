@@ -250,9 +250,13 @@ def render_html(jobs: list[dict], cfg: dict, run_label: str, notes: list[str] | 
     excluded_note = profile.get(
         "excluded_note", "已排除保险公司主体、第三方财富管理、销售岗、小规模金融公司"
     )
+    notes = list(notes or [])
+    # 没拉到 JD 的说明放在页脚，和上方「经验不符所以没写入」分开。
+    footer_notes = [note for note in notes if "没有拉到 JD" in note]
+    body_notes = [note for note in notes if note not in footer_notes]
     warn = ""
-    if notes:
-        items = "".join(f"<li>{_esc(n)}</li>" for n in notes)
+    if body_notes:
+        items = "".join(f"<li>{_esc(n)}</li>" for n in body_notes)
         warn = (
             '<div style="border-left:3px solid #e6a23c;background:#fdf6ec;padding:10px 14px;'
             'margin:0 0 14px;font-size:13px;color:#8a5a00;line-height:1.7;">'
@@ -278,6 +282,7 @@ def render_html(jobs: list[dict], cfg: dict, run_label: str, notes: list[str] | 
         </div>
         <p style="color:#aaa;font-size:12px;margin-top:16px;">
           由岗位匹配系统自动生成 · {datetime.now():%Y-%m-%d %H:%M}
+          {"".join(f"<br>{_esc(note)}" for note in footer_notes)}
         </p>
       </div>
     </div>"""

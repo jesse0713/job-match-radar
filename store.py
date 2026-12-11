@@ -43,7 +43,10 @@ def make_job_id(source: str, raw_id: str, company: str, title: str, city: str) -
 
 
 def filter_new(jobs: list[dict], within_days: int = 30) -> list[dict]:
-    """去掉已推送过的岗位（同一岗位 ID，或 30 天内同公司同岗位名）。"""
+    """去掉已推送过的岗位（同一岗位 ID，或 30 天内同公司同岗位名）。
+
+    详情拉取也用它跳过已推送岗位，避免把有限的 JD 请求预算花在不会再发的岗位上。
+    """
     conn = get_conn()
     cur = conn.cursor()
     fresh = []
