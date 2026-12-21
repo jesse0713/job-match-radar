@@ -15,7 +15,7 @@ import collect_sites
 SOURCE = "liepin"
 SEARCH_URL = "https://www.liepin.com/zhaopin/"
 LOGIN_URL = "https://www.liepin.com/login"
-PROBE_KEYWORD = "金融解决方案"
+PROBE_KEYWORD = "金融行业专家"
 
 _JOB_HREF = re.compile(
     r"https?://(?:www\.)?liepin\.com/(job|a)/(\d+)\.shtml",
