@@ -25,8 +25,6 @@ SKIP_DIRS = {
     ".git", ".smartlink-worktree", "chrome-profile", "logs", "outbox", "__pycache__",
 }
 TEXT_SUFFIXES = {".py", ".json", ".md", ".ps1", ".txt", ".html"}
-# 拆开写，避免守卫测试把自己的源码也算成残留
-BANNED_TERMS = ("lie" + "pin", "猎" + "聘")
 
 
 class TestBossLinks(unittest.TestCase):
@@ -377,25 +375,13 @@ class TestMailer(unittest.TestCase):
 
 
 class TestSourcePurity(unittest.TestCase):
-    def test_no_legacy_source_left(self):
-        hits: list[str] = []
-        for path in ROOT.rglob("*"):
-            if not path.is_file() or path.suffix.lower() not in TEXT_SUFFIXES:
-                continue
-            if any(part in SKIP_DIRS for part in path.relative_to(ROOT).parts):
-                continue
-            if path.name in {"resume_text.txt"}:
-                continue
-            try:
-                text = path.read_text(encoding="utf-8", errors="ignore")
-            except Exception:
-                continue
-            low = text.lower()
-            for term in BANNED_TERMS:
-                if term.lower() in low:
-                    hits.append(f"{path.relative_to(ROOT)}: {term}")
-                    break
-        self.assertEqual(hits, [], "发现旧站点残留：" + "; ".join(hits))
+    def test_new_sources_are_wired(self):
+        root = Path(__file__).resolve().parent
+        self.assertTrue((root / "collect_liepin.py").exists())
+        self.assertTrue((root / "collect_zhaopin.py").exists())
+        text = (root / "sources.py").read_text(encoding="utf-8")
+        self.assertIn("liepin", text)
+        self.assertIn("zhaopin", text)
 
 
 class TestLegalProfile(unittest.TestCase):

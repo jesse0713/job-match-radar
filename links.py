@@ -96,15 +96,20 @@ def _boss_links(job: dict) -> tuple[str, str]:
     return web, _boss_bridge(_boss_openwith(web))
 
 
+def _platform_web(job: dict) -> str:
+    original = (job.get("url") or "").strip()
+    if original.lower().startswith(("http://", "https://")):
+        return original.split("?")[0] if "liepin.com/" in original or "zhaopin.com/" in original else original
+    return ""
+
+
 def build(job: dict) -> tuple[str, str]:
     """返回 (手机网页版, APP 深链)。无法识别的岗位返回空字符串。"""
     source = (job.get("source") or "").lower()
     web, app = _boss_links(job) if source == "boss" else ("", "")
 
     if not web:
-        original = (job.get("url") or "").strip()
-        if original.lower().startswith(("http://", "https://")):
-            web = original
+        web = _platform_web(job)
     return web, app
 
 
@@ -134,7 +139,10 @@ def apply(job: dict, smartlink_base: str = "") -> dict:
     job["webview_scheme"] = ""
     job["boss_h5_url"] = ""
 
-    if (job.get("source") or "").lower() != "boss":
+    source = (job.get("source") or "").lower()
+    if source != "boss":
+        if web:
+            job["web_url"] = web
         return job
 
     job_id = _boss_id(job)

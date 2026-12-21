@@ -113,8 +113,9 @@ def row_is_success(row: dict, *, honor_flag: bool = True) -> bool:
     """这条日报算不算「采集成功」。
 
     - ``SKIP:no-new`` 且确实采到过岗位：成功（没有新岗位可发）。
-    - ``SENT:`` 且 ``collected>0``、没有熔断 / 校验页 / 掉登录：成功（日报）。
-    - ``send_alert`` 也返回 ``SENT:``。``collected=0``、``circuit``、``verify``
+    - ``SENT:`` 且 ``collected>0``：成功（日报）。某一来源熔断 / 校验页 / 掉登录
+      但其他来源采到了岗位，仍算当天采集成功。
+    - ``send_alert`` 也返回 ``SENT:``。``collected=0``、且熔断 / 校验页 / 掉登录
       或显式 ``ok: false`` 都是告警，不是 last_ok。
     - 旧日志没有 ``collected`` 时，仍把纯 ``SENT:`` / ``SKIP:no-new`` 视为成功。
 
@@ -131,27 +132,27 @@ def row_is_success(row: dict, *, honor_flag: bool = True) -> bool:
     # --demo 用的是假岗位，不能当成当天 BOSS 采集成功，也不能抵消晚间补跑。
     if diag.get("demo"):
         return False
-    if mail.startswith("SKIP:no-new"):
-        if diag.get("verify") or diag.get("login"):
-            return False
-        collected = row.get("collected")
-        if collected is None:
-            return True
+    collected = row.get("collected")
+    collected_n = None
+    if collected is not None:
         try:
-            return int(collected) > 0
+            collected_n = int(collected)
         except (TypeError, ValueError):
-            return False
+            collected_n = None
+    source_blocked = bool(diag.get("verify") or diag.get("circuit") or diag.get("login"))
+    if mail.startswith("SKIP:no-new"):
+        if collected_n is None:
+            return not source_blocked
+        if collected_n > 0:
+            return True
+        return False
     if not mail.startswith("SENT:"):
         return False
-    if diag.get("verify") or diag.get("circuit") or diag.get("login"):
-        return False
-    collected = row.get("collected")
-    if collected is None:
+    if collected_n is None:
+        return not source_blocked
+    if collected_n > 0:
         return True
-    try:
-        return int(collected) > 0
-    except (TypeError, ValueError):
-        return False
+    return False
 
 
 def _blocked_code_37(diag: dict) -> bool:

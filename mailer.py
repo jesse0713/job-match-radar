@@ -111,13 +111,19 @@ def _score_parts(job: dict) -> str:
 
 
 def _source_label(source: str) -> str:
-    return {"boss": "BOSS直聘"}.get((source or "").lower(), "岗位")
+    return {
+        "boss": "BOSS直聘",
+        "liepin": "猎聘",
+        "zhaopin": "智联招聘",
+    }.get((source or "").lower(), "岗位")
 
 
 def _app_label(source: str) -> str:
-    return {"boss": "打开 BOSS APP 看 JD"}.get(
-        (source or "").lower(), "打开 APP 看 JD"
-    )
+    return {
+        "boss": "打开 BOSS APP 看 JD",
+        "liepin": "打开猎聘岗位页",
+        "zhaopin": "打开智联岗位页",
+    }.get((source or "").lower(), "打开岗位页")
 
 
 def _card(index: int, job: dict) -> str:
@@ -132,14 +138,18 @@ def _card(index: int, job: dict) -> str:
     city = _esc(job.get("city") or "")
     reason = "；".join(job.get("reasons", [])[:2])
 
+    source = (job.get("source") or "").lower()
     web = job.get("web_url") or job.get("url") or ""
-    # 首选 bosszp:// 深链：系统「邮件」/ Gmail 会交给系统，一次点击进 APP。
-    # native_url 是 https 跳转页，只在没有深链时兜底（老岗位数据、或想留在 QQ 邮箱）。
+    # BOSS 首选 bosszp:// 深链：系统「邮件」/ Gmail 会交给系统，一次点击进 APP。
+    # 猎聘 / 智联没有对等的稳定深链，按钮直接打开该站岗位页。
     deep = job.get("native_scheme") or ""
     bridge = job.get("native_url") or job.get("app_url") or ""
     app = deep or bridge or job.get("boss_h5_url") or ""
+    if source != "boss":
+        app = web
     # 「手机网页版」优先用官方分享页：job_detail 对未登录浏览器会直接 302 到安全验证页
-    web = job.get("boss_h5_url") or web
+    if source == "boss":
+        web = job.get("boss_h5_url") or web
     web_href = _safe_url(web)
     title_href = _safe_url(app, allow_app=True) if app else web_href
 
@@ -179,12 +189,14 @@ def _card(index: int, job: dict) -> str:
             "padding:9px 14px;border-radius:7px;text-decoration:none;margin:0 8px 4px 0;"
             f'">{_esc(_app_label(job.get("source", "")))}</a>'
         )
-    web_btn = (
-        f'<a href="{web_href}" style="display:inline-block;border:1px solid #e6ebf2;'
-        "background:#ffffff;color:#6b7787;font-size:12px;font-weight:600;"
-        "padding:8px 12px;border-radius:7px;text-decoration:none;margin:0 0 4px;"
-        '">手机网页版</a>'
-    )
+    web_btn = ""
+    if source == "boss" or not app:
+        web_btn = (
+            f'<a href="{web_href}" style="display:inline-block;border:1px solid #e6ebf2;'
+            "background:#ffffff;color:#6b7787;font-size:12px;font-weight:600;"
+            "padding:8px 12px;border-radius:7px;text-decoration:none;margin:0 0 4px;"
+            '">手机网页版</a>'
+        )
 
     progress = (
         '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
@@ -276,9 +288,8 @@ def render_html(jobs: list[dict], cfg: dict, run_label: str, notes: list[str] | 
         {warn}
         {cards if jobs else '<p style="color:#888;">本次没有新增匹配岗位。</p>'}
         <div style="background:#f7f9fc;border-radius:10px;padding:12px 14px;font-size:12px;color:#5b6675;line-height:1.75;margin-top:16px;">
-          <b style="color:#3d4a5c;">手机阅读提示</b>：点「打开 BOSS APP 看 JD」一次就进 APP 的岗位页，
-          用的是 APP 里已登录的状态，不会再要求登录。页面是 App 内的 WebView 形式；
-          若底部出现「在 BOSS 直聘 App 内打开」或下载提示，忽略即可。
+          <b style="color:#3d4a5c;">手机阅读提示</b>：BOSS 岗位可点「打开 BOSS APP 看 JD」进入 APP 岗位页；
+          猎聘、智联岗位的按钮会打开该平台自己的岗位页。本邮件只做筛选，不会投递或联系招聘方。
         </div>
         <p style="color:#aaa;font-size:12px;margin-top:16px;">
           由岗位匹配系统自动生成 · {datetime.now():%Y-%m-%d %H:%M}
