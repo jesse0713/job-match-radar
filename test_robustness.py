@@ -591,7 +591,7 @@ class TestLoginLock(unittest.TestCase):
                                side_effect=lambda **k: events.append("ensure")), \
              mock.patch.object(login.collect, "attach",
                                side_effect=lambda: events.append("attach") or object()), \
-             mock.patch.object(login, "check", side_effect=lambda page: events.append("check") or 0):
+             mock.patch.object(login, "check", side_effect=lambda page, source="all": events.append("check") or 0):
             code = login.main()
         self.assertEqual(code, 0)
         self.assertEqual(events, ["acquire", "ensure", "attach", "check", "release"])
@@ -1278,7 +1278,10 @@ class TestCatchupWiring(unittest.TestCase):
             errors=["预检：风控 code=37"],
         )
         with mock.patch.object(run_daily.collect, "preflight", return_value=blocked), \
-             mock.patch.object(run_daily.collect, "collect_keywords") as keywords:
+             mock.patch.object(run_daily.collect, "collect_keywords") as keywords, \
+             mock.patch.object(run_daily.sources.collect_liepin, "search", return_value=[]), \
+             mock.patch.object(run_daily.sources.collect_zhaopin, "search", return_value=[]), \
+             mock.patch.object(run_daily.sources.collect_sites, "polite_sleep"):
             jobs, diag = run_daily.gather(object(), "12:30")
         keywords.assert_not_called()
         self.assertEqual(jobs, [])

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""每日编排：BOSS 直聘采集 → 简历匹配打分 → 去重 → 发邮件。
+"""每日编排：BOSS / 猎聘 / 智联采集 → 简历匹配打分 → 去重 → 发邮件。
 
 只做筛选，不做投递：脚本只读搜索列表和岗位字段，不会点「立即沟通」「投递简历」。
 
@@ -68,6 +68,7 @@ try:
     import links
     import match_engine
     import mailer
+    import sources
     import store
 
     CFG = match_engine.CFG
@@ -96,39 +97,22 @@ def normalize(raw: dict) -> dict:
 
 
 def gather(page, slot: str = "12:30") -> tuple[list[dict], dict]:
-    """只从 BOSS 采集；登录失效 / 风控的判定与退避都在 collect 里。
+    """从 BOSS、猎聘、智联采集。一源失败只停该源，其他来源继续。
 
-    先做一次预检（官方校验页 + 一次探测搜索）。token 仍是 code=37 或校验页
-    没完成就停，不把当天关键词再打一遍。
+    BOSS 仍先做预检：token 仍是 code=37 或校验页没完成就跳过 BOSS 关键词，
+    不把当天 BOSS 关键词再打一遍。猎聘和智联不受这次预检影响。
     """
-    pre = collect.preflight(page)
-    if not pre.get("ok"):
-        diag = dict(pre.get("diag") or {})
-        diag["boss"] = 0
-        diag["preflight_ok"] = False
-        return [], diag
     search_cfg = CFG.get("search", {})
-    jobs, diag = collect.collect_keywords(
+    jobs, diag = sources.collect_all(
         page,
         keywords_for_today(),
-        max_pages=int(search_cfg.get("max_pages", 1)),
-        delay=tuple(search_cfg.get("keyword_delay_seconds", [3.5, 7.0])),
-        block_retries=int(search_cfg.get("block_retries", 1)),
-        reset_token_bounce=False,
+        search_cfg,
+        log=lambda msg: log({"event": "collect", "slot": slot, "message": msg}),
     )
-    diag["preflight_ok"] = True
-    diag["preflight_count"] = pre.get("count", 0)
-
-    jobs = [j for j in jobs if j.get("title") and (j.get("company") or j.get("salary_text"))]
-    # 同一次运行内先去重（不同关键词可能命中同一岗位）
-    seen, uniq = set(), []
-    for j in jobs:
-        key = (j.get("company"), j.get("title"), j.get("city"))
-        if key in seen:
-            continue
-        seen.add(key)
-        uniq.append(normalize(j))
-    diag["boss"] = len(uniq)
+    uniq = [normalize(j) for j in jobs]
+    diag["boss"] = len([j for j in uniq if j.get("source") == "boss"])
+    diag["liepin"] = len([j for j in uniq if j.get("source") == "liepin"])
+    diag["zhaopin"] = len([j for j in uniq if j.get("source") == "zhaopin"])
     return uniq, diag
 
 
@@ -209,57 +193,87 @@ def _token_followup(diag: dict, catch_up: bool) -> str:
     return ""
 
 
+def _source_failure_bits(diag: dict) -> list[str]:
+    bits = []
+    labels = getattr(sources, "SOURCE_LABELS", {
+        "boss": "BOSS直聘", "liepin": "猎聘", "zhaopin": "智联招聘",
+    })
+    for name, sdiag in (diag.get("sources") or {}).items():
+        if not isinstance(sdiag, dict):
+            continue
+        label = labels.get(name, name)
+        if sdiag.get("login"):
+            bits.append(f"{label}需要登录")
+        elif sdiag.get("verify"):
+            bits.append(f"{label}停在验证页")
+        elif sdiag.get("circuit") or sdiag.get("blocked"):
+            bits.append(f"{label}被风控拦住")
+        elif sdiag.get("errors") and not sdiag.get("count"):
+            bits.append(f"{label}失败：{(sdiag.get('errors') or ['未知原因'])[0]}")
+    return bits
+
+
 def _alert_message(diag: dict, *, catch_up: bool = False) -> str:
     last = collect.last_login_ok()
     suffix = f"（上次搜索成功：{last}）" if last else ""
     follow = _token_followup(diag, catch_up)
+    extra = _source_failure_bits(diag)
+    extra_s = (" 其他来源：" + "；".join(extra) + "。") if extra else ""
 
     if diag.get("login"):
         return (
-            "BOSS 登录态已失效：搜索页被重定向到登录页，本轮已立即停止，没有继续请求接口。"
+            "BOSS 登录态已失效：搜索页被重定向到登录页，BOSS 本轮已立即停止，没有继续请求接口。"
             "请在电脑上运行 python login.py 扫码，完成后下一次运行会自动恢复" + suffix + "。"
+            + extra_s
         )
     if diag.get("verify"):
         return (
             "BOSS 环境校验页（security.html，用于刷新 __zp_stoken__）没有自动完成，"
-            "本轮已停止。脚本只刷新了官方校验页并等待 cookie，没有自己计算 token。"
+            "BOSS 本轮已停止。脚本只刷新了官方校验页并等待 cookie，没有自己计算 token。"
             "仍不行再运行 python login.py 打开窗口看一眼。这不是账号密码或扫码问题。"
-            + follow
+            + follow + extra_s
         )
     if diag.get("circuit") or diag.get("blocked"):
         codes = sorted({str(b.get("code")) for b in diag.get("blocked") or []})
         code_s = "/".join(codes) or "35/37"
         return (
-            f"BOSS 搜索接口触发风控（code={code_s}，环境/IP 异常），本轮已按设计停住，"
+            f"BOSS 搜索接口触发风控（code={code_s}，环境/IP 异常），BOSS 本轮已按设计停住，"
             "没有继续硬打。这不是登录失效，不用扫码。"
-            + follow
+            + follow + extra_s
+        )
+    if extra:
+        return (
+            "本次没有采集到岗位。" + extra_s
+            + " 可以运行 python login.py --check 查看各来源状态。"
+            "若某站停在验证页，请在专用 Chrome 窗口里自己完成官方验证，脚本不会绕过。"
         )
     return (
-        "本次没有采集到岗位：可能是当天关键词无结果，或 BOSS 页面结构变化。"
+        "本次没有采集到岗位：可能是当天关键词无结果，或页面结构变化。"
         "可以先运行 python login.py --check 做一次体检。"
     )
 
 
 def _notes(diag: dict, fresh: list[dict]) -> list[str]:
     notes: list[str] = []
+    notes.extend(sources.notes_for(diag))
     if diag.get("login"):
         notes.append(
-            "采集过程中 BOSS 登录态失效，本次结果不完整。请运行 python login.py 扫码后重跑。"
+            "采集过程中 BOSS 登录态失效，BOSS 结果不完整。请运行 python login.py 扫码后重跑。"
         )
     if diag.get("verify"):
         notes.append(
-            "BOSS 环境校验页（security.html）未自动完成，本次结果不完整。"
+            "BOSS 环境校验页（security.html）未自动完成，BOSS 结果不完整。"
             "先手动打开 BOSS 搜索页等它跳回，或运行 python login.py 看一眼。"
         )
     if diag.get("circuit"):
         notes.append(
-            "本轮有多个关键词被 BOSS 风控跳过，结果可能不完整；脚本已自动熔断，未做任何投递。"
+            "本轮有多个关键词被 BOSS 风控跳过，BOSS 结果可能不完整；脚本已自动熔断，未做任何投递。"
         )
     elif diag.get("blocked"):
         notes.append(
             f"本轮有 {len(diag['blocked'])} 个关键词被 BOSS 风控跳过（code="
             + "/".join(sorted({str(b.get('code')) for b in diag['blocked']}))
-            + "），结果可能不完整。"
+            + "），BOSS 结果可能不完整。"
         )
     if diag.get("chrome_restarts"):
         notes.append(
@@ -269,7 +283,7 @@ def _notes(diag: dict, fresh: list[dict]) -> list[str]:
     if diag.get("chrome_lost"):
         notes.append("Chrome 重启后仍不可用，本次关键词没有跑完。")
     if not notes and fresh:
-        notes.append("仅从 BOSS 直聘筛选，未做任何投递或沟通动作。")
+        notes.append("已从 BOSS 直聘、猎聘、智联招聘筛选，未做任何投递或沟通动作。")
     return notes
 
 
@@ -304,12 +318,13 @@ def _enrich_descriptions(page, jobs: list[dict], diag: dict) -> None:
     """
     search_cfg = CFG.get("search") or {}
     cap = int(search_cfg.get("experience_detail_cap") or 0)
-    if cap <= 0 or not jobs or page is None or not collect.detail_enrich_allowed(diag):
+    delay = tuple(search_cfg.get("keyword_delay_seconds") or (3.5, 7.0))
+    if cap <= 0 or not jobs or page is None:
         diag["experience_detail"] = {
             "cap": cap,
             "fetched": 0,
             "filled": 0,
-            "stopped": "" if collect.detail_enrich_allowed(diag) else "collect_stopped",
+            "stopped": "" if cap > 0 else "collect_stopped",
             "passed": 0,
         }
         return
@@ -322,16 +337,33 @@ def _enrich_descriptions(page, jobs: list[dict], diag: dict) -> None:
             qualifying.append(job)
     qualifying = _drop_already_pushed(qualifying)
     qualifying.sort(key=lambda item: -float(item.get("score") or 0))
-    delay = tuple(search_cfg.get("keyword_delay_seconds") or (3.5, 7.0))
-    diag["experience_detail"] = collect.enrich_job_descriptions(
+    boss_jobs = [job for job in qualifying if (job.get("source") or "boss") == "boss"]
+    if collect.detail_enrich_allowed(diag):
+        diag["experience_detail"] = collect.enrich_job_descriptions(
+            page,
+            boss_jobs,
+            cap=cap,
+            daily_count=int(search_cfg.get("daily_count") or 10),
+            delay=delay,
+            threshold=threshold,
+            rescore=match_engine.score_job,
+            log=log,
+        )
+    else:
+        diag["experience_detail"] = {
+            "cap": cap,
+            "fetched": 0,
+            "filled": 0,
+            "stopped": "collect_stopped",
+            "passed": 0,
+        }
+    other_jobs = [job for job in qualifying if job.get("source") in ("liepin", "zhaopin")]
+    diag["experience_detail_other"] = sources.enrich_details(
         page,
-        qualifying,
+        other_jobs,
         cap=cap,
-        daily_count=int(search_cfg.get("daily_count") or 10),
         delay=delay,
-        threshold=threshold,
-        rescore=match_engine.score_job,
-        log=log,
+        log=collect._say,
     )
 
 
@@ -402,8 +434,8 @@ def run(args) -> None:
         if args.demo:
             demo = DEMO_JOBS_LEGAL if PROFILE == "legal" else DEMO_JOBS
             raw_jobs = [normalize(j) for j in demo]
-            diag = {"boss": 0, "keywords": [], "blocked": [], "errors": [],
-                    "login": None, "verify": False, "circuit": False, "demo": True}
+            diag = {"boss": 0, "liepin": 0, "zhaopin": 0, "keywords": [], "blocked": [],
+                    "errors": [], "login": None, "verify": False, "circuit": False, "demo": True}
         else:
             # 两份画像共用 9333。先等到另一份放开，再附着；前任若已关闭 Chrome，
             # attach → ensure_browser 会在这把锁下面自己再拉起一个。

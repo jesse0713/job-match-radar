@@ -8,6 +8,8 @@ import sqlite3
 import time
 from pathlib import Path
 
+import job_identity
+
 BASE = Path(__file__).resolve().parent
 DB_PATH = Path(os.environ.get("JOB_DB_PATH", BASE / "jobs.db"))
 
@@ -32,6 +34,7 @@ CREATE INDEX IF NOT EXISTS idx_pushed_at ON pushed(pushed_at);
 def get_conn() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH)
     conn.executescript(SCHEMA)
+    # 旧库只有上面这些列。不改表结构，跨来源比对在读取后按公司/岗位名/城市做。
     return conn
 
 
@@ -42,24 +45,52 @@ def make_job_id(source: str, raw_id: str, company: str, title: str, city: str) -
     return f"{source}:h:{digest}"
 
 
-def filter_new(jobs: list[dict], within_days: int = 30) -> list[dict]:
-    """去掉已推送过的岗位（同一岗位 ID，或 30 天内同公司同岗位名）。
+def _already_pushed(cur, job: dict, recent: list[tuple], within_days: int) -> bool:
+    job_id = job.get("job_id")
+    if job_id and cur.execute("SELECT 1 FROM pushed WHERE job_id=?", (job_id,)).fetchone():
+        return True
+    # 旧规则：30 天内同公司同岗位名，不论来源、不论城市写法。兼容只有 BOSS 的历史库。
+    dup = cur.execute(
+        "SELECT 1 FROM pushed WHERE company=? AND title=? AND pushed_at > ?",
+        (job.get("company"), job.get("title"), time.time() - within_days * 86400),
+    ).fetchone()
+    if dup:
+        return True
+    probe = {
+        "company": job.get("company") or "",
+        "title": job.get("title") or "",
+        "city": job.get("city") or "",
+    }
+    for _job_id, _source, title, company, city in recent:
+        prev = {"company": company or "", "title": title or "", "city": city or ""}
+        if job_identity.same_opening(probe, prev):
+            return True
+    return False
 
+
+def filter_new(jobs: list[dict], within_days: int = 30) -> list[dict]:
+    """去掉已推送过的岗位。
+
+    同一岗位 ID，或 30 天内同公司同岗位名，或跨来源判定为同一岗位
+    （公司归一 + 近乎相同标题 + 同一城市）都不再推。
     详情拉取也用它跳过已推送岗位，避免把有限的 JD 请求预算花在不会再发的岗位上。
     """
     conn = get_conn()
     cur = conn.cursor()
+    cutoff = time.time() - within_days * 86400
+    recent = cur.execute(
+        "SELECT job_id, source, title, company, city FROM pushed WHERE pushed_at > ?",
+        (cutoff,),
+    ).fetchall()
     fresh = []
+    seen_batch: list[dict] = []
     for j in jobs:
-        if cur.execute("SELECT 1 FROM pushed WHERE job_id=?", (j["job_id"],)).fetchone():
+        if _already_pushed(cur, j, recent, within_days):
             continue
-        dup = cur.execute(
-            "SELECT 1 FROM pushed WHERE company=? AND title=? AND pushed_at > ?",
-            (j["company"], j["title"], time.time() - within_days * 86400),
-        ).fetchone()
-        if dup:
+        if any(job_identity.same_opening(j, prev) for prev in seen_batch):
             continue
         fresh.append(j)
+        seen_batch.append(j)
     conn.close()
     return fresh
 
