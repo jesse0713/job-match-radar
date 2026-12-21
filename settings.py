@@ -23,11 +23,18 @@ def _read_json(path: Path) -> dict:
 
 
 def _merge(base, override):
-    """递归合并：dict 逐键合并；list / 标量整体替换（关键词表必须能整体覆盖）。"""
+    """递归合并：dict 逐键合并；list / 标量整体替换（关键词表必须能整体覆盖）。
+
+    role_families 例外：画像一旦给出岗位族，就整表替换。否则默认画像改族名或权重时，
+    法务画像会继续吃到基础配置里的旧族或新族，匹配结果会被连带改掉。
+    """
     if isinstance(base, dict) and isinstance(override, dict):
         out = dict(base)
         for key, value in override.items():
-            out[key] = _merge(base[key], value) if key in base else value
+            if key == "role_families" and isinstance(value, dict):
+                out[key] = value
+            else:
+                out[key] = _merge(base[key], value) if key in base else value
         return out
     return override
 

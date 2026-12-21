@@ -78,6 +78,34 @@ def _hit_terms(text: str, terms: list[str]) -> list[str]:
     return [t for t in terms if t.lower() in low]
 
 
+def _default_business_exclude(title: str, salary_text: str) -> str | None:
+    """默认画像的业务侧排除。具名画像不调用。"""
+    ex = CFG.get("exclude") or {}
+    title_l = title.lower()
+    expert = any(marker in title for marker in ex.get("business_expert_override") or [])
+    for kw in ex.get("title_reject") or []:
+        if kw.lower() in title_l:
+            # 标题已点明行业/业务专家时，不因附带的架构字样误杀。
+            if expert and kw in {"架构师", "方案架构", "技术顾问", "解决方案架构师"}:
+                continue
+            return f"非业务侧岗位（{kw}）"
+
+    blob = f"{title} {salary_text}"
+    for marker in ex.get("casual_pay_markers") or []:
+        if marker in blob:
+            return f"兼职或按小时/天计酬（{marker}）"
+
+    policy = CFG.get("product_policy") or {}
+    product_markers = policy.get("product_title_markers") or []
+    if product_markers and any(marker in title for marker in product_markers):
+        for marker in policy.get("exclude_pm_markers") or []:
+            if marker.lower() in title_l:
+                return f"增长/C端/出海/互联网产品岗（{marker}）"
+        if not policy.get("keep_named_finance_pm", True):
+            return "产品经理岗（product_policy.keep_named_finance_pm=false）"
+    return None
+
+
 def hard_exclude(job: dict) -> str | None:
     title = job.get("title", "")
     company = job.get("company", "")
@@ -96,6 +124,13 @@ def hard_exclude(job: dict) -> str | None:
     for kw in ex.get("title_block", []):
         if kw in title:
             return f"岗位层级不符（{kw}）"
+
+    # 0.6) 默认画像：业务侧 / 行业专家，技术架构、售前、增长产品和兼职计酬不推。
+    #      法务等具名画像不走这组规则，避免基础配置新增键被合并后改掉法务结果。
+    if not CFG.get("_profile"):
+        reason = _default_business_exclude(title, salary_text)
+        if reason:
+            return reason
 
     # 1) 销售岗（售前/解决方案不算销售）
     if not re.search(r"售前|解决方案|方案|架构|产品|咨询", title):
@@ -313,8 +348,8 @@ def rank(jobs: list[dict], limit: int | None = None) -> list[dict]:
 
 if __name__ == "__main__":
     demo = [
-        {"title": "金融行业解决方案总监", "company": "阿里云", "salary_text": "60-90K·16薪", "city": "北京",
-         "tags": ["银行", "保险", "AI"], "desc": "负责金融行业大模型解决方案"},
+        {"title": "金融行业专家", "company": "阿里云", "salary_text": "60-90K·16薪", "city": "北京",
+         "tags": ["银行", "保险", "AI"], "desc": "负责金融行业业务与数字化"},
         {"title": "理财经理", "company": "某财富管理有限公司", "salary_text": "20-40K", "city": "北京", "tags": [], "desc": ""},
         {"title": "保险代理人", "company": "中国人寿财产保险股份有限公司", "salary_text": "10-30K", "city": "北京", "tags": [], "desc": ""},
         {"title": "FDE 前沿部署工程师", "company": "第四范式", "salary_text": "50-80K·14薪", "city": "上海",

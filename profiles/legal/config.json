@@ -1,5 +1,5 @@
 {
-  "_comment": "法务合规方向画像示例。只覆盖需要改的键，其余（公司规模提示、金融科技白名单等）沿用基础 config.json。用法：python run_daily.py --profile legal",
+  "_comment": "法务合规方向画像示例。只覆盖需要改的键，其余（公司规模提示、金融科技白名单等）沿用基础 config.json。用法：python run_daily.py --profile legal。role_families 整表替换：这里钉住合并前从基础画像继承的 solution/fde/product/digital/delivery，避免默认画像改族后法务匹配结果被连带改掉。",
 
   "mail": {
     "from": "your_account@qq.com",
@@ -121,6 +121,67 @@
   },
 
   "role_families": {
+    "solution": {
+      "weight": 1.0,
+      "titles": [
+        "解决方案",
+        "售前",
+        "方案架构",
+        "方案专家",
+        "解决方案架构师",
+        "行业专家",
+        "行业总监",
+        "技术顾问",
+        "业务架构"
+      ],
+      "note": "主战场：AI/云/大数据厂商的金融行业线"
+    },
+    "fde": {
+      "weight": 0.9,
+      "titles": [
+        "fde",
+        "前沿部署",
+        "forward deployed",
+        "交付专家",
+        "客户成功技术",
+        "实施架构",
+        "交付架构"
+      ],
+      "note": "需注意编码能力缺口"
+    },
+    "product": {
+      "weight": 0.6,
+      "titles": [
+        "产品总监",
+        "产品专家",
+        "产品经理",
+        "产品负责人",
+        "金融科技产品"
+      ],
+      "note": "金融科技产品条线。权重低于解决方案/架构，避免没有金融域的通用产品经理压过对口方案岗"
+    },
+    "digital": {
+      "weight": 0.85,
+      "titles": [
+        "数字化转型",
+        "数字化咨询",
+        "咨询总监",
+        "咨询经理",
+        "数字化专家",
+        "业务架构师"
+      ],
+      "note": "咨询/数字化转型"
+    },
+    "delivery": {
+      "weight": 0.6,
+      "titles": [
+        "项目经理",
+        "交付经理",
+        "实施经理",
+        "运营总监"
+      ],
+      "note": "次选"
+    },
     "legal_head": {
       "label": "法务/合规一号位",
       "weight": 1.0,
