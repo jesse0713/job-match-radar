@@ -8,7 +8,7 @@
 
 > **只做筛选，不做投递。** 脚本只读取搜索列表和岗位字段，不会点「立即沟通」「投递简历」，也不会自动联系招聘方。最终投不投、投哪家，由你自己决定。
 
-> 面向从证券、股份行、保险的财富管理和业务架构转向金融科技 / AI 的复合背景：优先 AI、云、大数据厂商的金融行业解决方案、售前和业务架构，其次是银行或保险系科技子公司的财富科技与私行数字化。先挡掉纯开发/算法岗、没有金融域的通用岗、保险公司主体的销售管理，再按金融业务域相关度排序。
+> 面向从证券、股份行、保险的财富管理和银保协同转向金融科技 / AI 的业务侧背景：优先 AI、云和金融科技公司的金融行业专家、业务专家、行业顾问，以及财富科技、私行数字化、智能投顾与金融数字化转型。先挡掉解决方案架构师、售前、FDE、增长/C端/出海产品、AI评测、兼职外包、纯开发/算法岗、没有金融域的通用岗、保险公司主体的销售管理，再按金融业务域相关度排序。
 
 <p align="center">
   <img src="docs/screenshot.png" alt="示例邮件日报" width="520">
@@ -183,13 +183,13 @@ powershell -ExecutionPolicy Bypass -File .\install_task.ps1
 
 ## 双画像：一份代码，多份简历
 
-同一套代码可以跑多份求职画像。基础 `config.json` 是默认画像：厂商侧金融解决方案 / 售前 / 业务架构 / 前沿部署，以及银行、保险系科技子公司的财富与私行数字化。`profiles/<name>/config.json` 只写要覆盖的键，其余（公司规模提示、金融科技白名单等）递归沿用基础配置，避免两份配置各自漂移。
+同一套代码可以跑多份求职画像。基础 `config.json` 是默认画像：金融行业专家 / 业务专家 / 行业顾问，以及财富科技、私行数字化、智能投顾和金融数字化转型。`profiles/<name>/config.json` 只写要覆盖的键，其余（公司规模提示、金融科技白名单等）递归沿用基础配置，避免两份配置各自漂移。`role_families` 例外：画像一旦给出岗位族就整表替换，避免默认画像改族后串到法务画像。
 
 仓库内置两个画像作为示例：
 
 | 画像 | 目录 | 方向 | 推送时间 |
 |---|---|---|---|
-| （默认） | `config.json` | 厂商金融解决方案 / 财富科技数字化 | 工作日 12:30 |
+| （默认） | `config.json` | 金融行业专家 / 财富科技与数字化业务侧 | 工作日 12:30 |
 | `legal` | `profiles/legal/config.json` | 法务总监 / 合规总监 | 工作日 12:45 |
 
 ```powershell
@@ -244,7 +244,7 @@ python watchdog.py --profile legal                     # 法务画像的看门�
 | `keywords.core` / `.extra` | 搜索关键词；`extra` 每天轮换一个，扩大覆盖面 |
 | `candidate_profile.summary` | 邮件里「匹配依据」的一句话说明 |
 | `candidate_profile.excluded_note` | 邮件里「已排除……」那句话，各画像可不同 |
-| `role_families` | 岗位族与权重（解决方案 / FDE / 产品 / 数字化 / 交付） |
+| `role_families` | 岗位族与权重（行业专家 / 财富数字化 / 业务负责人 / 数字化咨询 / 产品 / 交付）。画像文件里的岗位族整表替换，不与基础配置合并 |
 | `domain_terms` | 业务域词表，分高/中/低三档给分 |
 | `ai_tech_terms` | AI / 科技属性词表 |
 | `seniority` | 职级词表（总监 / 专家 / 经理 / 初级） |
@@ -252,6 +252,8 @@ python watchdog.py --profile legal                     # 法务画像的看门�
 | `exclude.exclude_finance_entity` | 是否排除传统金融机构主体；法务画像设 `false` |
 | `exclude.exclude_insurance_entity` | 是否排除保险公司主体；法务画像设 `false` |
 | `exclude.title_block` | 岗位名黑名单，如实习律师 / 法务专员（挡降级岗） |
+| `exclude.title_reject` | 默认画像硬排除的技术/售前/评测/兼职职称；法务画像不使用 |
+| `product_policy.keep_named_finance_pm` | 默认画像是否保留标题点名财富/私行/银行/保险/证券的金融科技产品岗。当前 `true`（保守）；改 `false` 则产品经理族一律不推 |
 | `exclude.company_block` | 公司名黑名单，如律师事务所（只要甲方） |
 | `company_scale_hint` | 常见公司规模提示，用于补全接口未返回的规模字段 |
 | `scoring.*` | 六维满分、推送阈值与 `domain_floor`（业务域降权门槛） |
@@ -262,12 +264,13 @@ python watchdog.py --profile legal                     # 法务画像的看门�
 
 1. 城市不在 `search.city_allow` 白名单（配了才生效）
 2. 岗位名命中 `exclude.title_block`（降级岗，如法务专员 / 实习律师）
-3. 岗位名含销售类关键词（售前 / 解决方案 / 架构 / 产品 / 咨询 例外）
-4. 公司为保险公司主体且不含科技子公司特征（`exclude_insurance_entity=false` 时跳过）
-5. 公司为第三方财富管理 / 投资咨询
-6. 公司为传统金融机构主体（`exclude_finance_entity=false` 时跳过）
-7. 公司名命中 `exclude.company_block`（如律师事务所）
-8. 薪资上限低于 `min_salary_k`
+3. 默认画像另排除解决方案架构师、售前、FDE、AI评测、兼职/按天计酬，以及增长/C端/出海/互联网产品岗；法务画像不走这组规则
+4. 岗位名含销售类关键词（售前 / 解决方案 / 架构 / 产品 / 咨询 例外）
+5. 公司为保险公司主体且不含科技子公司特征（`exclude_insurance_entity=false` 时跳过）
+6. 公司为第三方财富管理 / 投资咨询
+7. 公司为传统金融机构主体（`exclude_finance_entity=false` 时跳过）
+8. 公司名命中 `exclude.company_block`（如律师事务所）
+9. 薪资上限低于 `min_salary_k`
 
 打完分之后还有一道**经验门槛**（`experience.held`，按简历写明的角色 / 行业 / 职能和年限，可直接改配置）：
 
@@ -342,6 +345,7 @@ python watchdog.py --profile legal                     # 法务画像的看门�
 ├── watchdog.py          # 看门狗：只把真正采集成功当作 last_ok；并判断要不要晚间补跑
 ├── test_robustness.py   # Chrome 锁、断线重连、看门狗补跑（不启动浏览器）
 ├── test_chrome_window.py # 专用 Chrome 还原位置与任务栏可达（mock CDP / Win32）
+├── test_default_matching.py  # 默认画像业务侧规则，以及法务画像匹配结果不变
 ├── preview_email.py     # 生成邮件预览页并截图
 ├── read_resume.py       # 把 .docx 简历抽成纯文本，便于摘录关键词
 ├── tune_domain.py       # 调整业务域词表的小工具

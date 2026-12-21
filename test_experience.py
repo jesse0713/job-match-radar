@@ -26,7 +26,7 @@ def _use(profile: str | None):
 
 def _vendor(**overrides) -> dict:
     job = {
-        "title": "金融大模型解决方案架构师",
+        "title": "金融行业专家",
         "company": "华为云",
         "salary_text": "60-90K·16薪",
         "city": "深圳",
@@ -118,7 +118,7 @@ class TestDefaultExperienceGate(unittest.TestCase):
         self.assertGreaterEqual(result["score"], 50, result)
         self.assertIn("银行", result["experience_check"]["summary"])
         self.assertIn("匹配", result["experience_check"]["summary"])
-        self.assertIn("金融大模型解决方案架构师", {item["title"] for item in match_engine.rank([dict(job)])})
+        self.assertIn("金融行业专家", {item["title"] for item in match_engine.rank([dict(job)])})
 
     def test_years_met_and_unmet(self):
         unmet = _vendor(desc="任职要求：需要3年以上项目管理经验。负责金融行业大模型方案。")
@@ -227,7 +227,10 @@ class TestDefaultExperienceGate(unittest.TestCase):
         self.assertFalse(_pushed(years_unknown))
 
     def test_same_role_uses_the_title_and_duty_lines_do_not(self):
-        same = _vendor(desc="任职要求：3年以上同岗位经验。负责金融行业大模型方案。")
+        same = _vendor(
+            title="私人银行产品经理",
+            desc="任职要求：3年以上同岗位经验。负责金融行业大模型方案。",
+        )
         result = match_engine.score_job(dict(same))
         self.assertTrue(str(result["excluded"] or "").startswith("经验不符"), result)
         duty = _vendor(desc="负责售前方案和产品经理协作，推动大模型项目落地。")
@@ -275,30 +278,34 @@ class TestDefaultExperienceGate(unittest.TestCase):
         self.assertEqual(passed, "pass", infos)
         self.assertEqual(infos[0]["id"], "llm")
 
-    def test_ai_infra_title_is_rejected_and_plain_solution_title_is_not(self):
+    def test_ai_infra_title_is_rejected_and_plain_industry_expert_title_is_not(self):
         filler = "负责金融行业大模型方案。"
         titled = _vendor(
             title="AI Infra解决方案架构师（金融-大模型）",
             desc=f"任职要求：有大模型项目落地经验。{filler}",
         )
         result = match_engine.score_job(dict(titled))
-        self.assertTrue(str(result["excluded"] or "").startswith("经验不符"), result)
-        self.assertIn("AI Infra", result["excluded"])
+        self.assertTrue(result["excluded"], result)
         self.assertFalse(_pushed(titled))
 
+        infra_title = _vendor(
+            title="金融AI Infra专家",
+            desc=f"任职要求：有大模型项目落地经验。{filler}",
+        )
+        infra_result = match_engine.score_job(dict(infra_title))
+        self.assertTrue(infra_result["excluded"], infra_result)
+        self.assertFalse(_pushed(infra_title))
+
         bare = _vendor(
-            title="AI Infra解决方案架构师（金融-大模型）",
+            title="金融AI Infra专家",
             desc=filler,
         )
         bare_result = match_engine.score_job(dict(bare))
-        self.assertIn("AI Infra", bare_result["excluded"] or "")
+        self.assertTrue(bare_result["excluded"], bare_result)
         self.assertFalse(_pushed(bare))
 
         for sentence in ("需要AI开发经验", "具备AI应用开发经验", "有AI Infra经验"):
-            job = _vendor(
-                title="AI Infra解决方案架构师（金融-大模型）",
-                desc=f"任职要求：{sentence}。{filler}",
-            )
+            job = _vendor(desc=f"任职要求：{sentence}。{filler}")
             missed = match_engine.score_job(dict(job))
             self.assertTrue(str(missed["excluded"] or "").startswith("经验不符"), (sentence, missed))
             self.assertFalse(_pushed(job), sentence)
@@ -637,9 +644,9 @@ class TestUnverifiedJobsStayUnpushed(unittest.TestCase):
             run_daily.run(self._args())
 
     def test_skips_pushed_jobs_and_holds_jobs_when_detail_stops(self):
-        old = _boss_job("old", "百度", "金融大模型解决方案总监", "sec-old")
-        kept = _boss_job("kept", "华为云", "金融大模型解决方案架构师", "sec-ok")
-        held = _boss_job("held", "阿里云", "金融大模型解决方案专家", "sec-hold")
+        old = _boss_job("old", "百度", "金融数字化转型负责人", "sec-old")
+        kept = _boss_job("kept", "华为云", "金融行业专家", "sec-ok")
+        held = _boss_job("held", "阿里云", "财富科技业务专家", "sec-hold")
         preview = match_engine.score_job(dict(old))
         self.assertIsNone(preview["excluded"], preview)
         self.assertGreaterEqual(preview["score"], 50, preview)
@@ -695,7 +702,7 @@ class TestUnverifiedJobsStayUnpushed(unittest.TestCase):
         self.assertEqual(rows[-1]["experience_unverified"], 1)
 
     def test_cap_zero_still_pushes_jobs_without_a_detail_jd(self):
-        job = _boss_job("list", "华为云", "金融大模型解决方案架构师", "sec-list")
+        job = _boss_job("list", "华为云", "金融行业专家", "sec-list")
         calls = []
 
         def fetch(_tab, path):

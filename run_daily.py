@@ -117,9 +117,9 @@ def gather(page, slot: str = "12:30") -> tuple[list[dict], dict]:
 
 
 DEMO_JOBS = [
-    {"source": "boss", "raw_id": "bd152cb9de9131791HB43d6_EFtQ", "title": "金融行业解决方案总监",
+    {"source": "boss", "raw_id": "bd152cb9de9131791HB43d6_EFtQ", "title": "金融行业专家",
      "company": "阿里云", "salary_text": "60-90K·16薪", "city": "北京·朝阳",
-     "tags": ["银行", "保险", "大模型"], "desc": "金融行业 AI 解决方案",
+     "tags": ["银行", "保险", "大模型"], "desc": "金融行业业务与数字化",
      "scale_text": "10000人以上",
      "url": "https://www.zhipin.com/job_detail/bd152cb9de9131791HB43d6_EFtQ.html"},
     {"source": "boss", "raw_id": "a1b2c3d4e5f6g7h8i9j0k1", "title": "财富管理产品专家",

@@ -82,7 +82,7 @@ BOSS_SEARCH_URL = "https://www.zhipin.com/web/geek/jobs"
 BOSS_API_PATH = "/wapi/zpgeek/search/joblist.json"
 # 岗位正文。只在搜索已经成功、并且只对过了分数线的少量岗位用页面内 fetch 拉一次。
 BOSS_DETAIL_PATH = "/wapi/zpgeek/job/detail.json"
-PROBE_KEYWORD = "金融解决方案"
+PROBE_KEYWORD = "金融行业专家"
 
 # 环境校验只等官方页面自己写 cookie。这些是等待预算，不是签名参数。
 # security.html 停在「正在加载中」时，隔一会儿再刷新当前官方 URL，避免空转。

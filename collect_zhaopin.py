@@ -17,7 +17,7 @@ import collect_sites
 SOURCE = "zhaopin"
 SEARCH_URL = "https://sou.zhaopin.com/"
 LOGIN_URL = "https://passport.zhaopin.com/login"
-PROBE_KEYWORD = "金融解决方案"
+PROBE_KEYWORD = "金融行业专家"
 
 _JOB_HREF = re.compile(
     r"https?://(?:www\.)?(?:zhaopin\.com/jobdetail/|jobs\.zhaopin\.com/)([A-Za-z0-9]+)\.htm",
