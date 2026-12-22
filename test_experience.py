@@ -630,11 +630,15 @@ class TestUnverifiedJobsStayUnpushed(unittest.TestCase):
             def release(self):
                 return None
 
+        page = mock.Mock()
+        page.latest_tab.url = "https://www.zhipin.com/web/geek/jobs?query=x"
+        page.get_tabs.return_value = [page.latest_tab]
+
         with mock.patch.object(store, "DB_PATH", db), \
              mock.patch.object(collect.time, "sleep"), \
              mock.patch.object(collect, "_fetch_in_page", side_effect=fetch), \
              mock.patch.object(run_daily.collect, "chrome_session", return_value=Lock()), \
-             mock.patch.object(run_daily.collect, "attach", return_value=mock.Mock()), \
+             mock.patch.object(run_daily.collect, "attach", return_value=page), \
              mock.patch.object(run_daily.collect, "close_browser"), \
              mock.patch.object(run_daily.collect, "active_page", return_value=None), \
              mock.patch.object(run_daily, "gather", return_value=(jobs, diag)), \
@@ -757,6 +761,337 @@ class TestUnverifiedJobsStayUnpushed(unittest.TestCase):
         self.assertTrue(any(job.get("jd_source") != "detail" for job in sent["jobs"]))
         self.assertFalse(any("没有拉到 JD" in note for note in sent["notes"]))
         self.assertIn('"experience_unverified": 0', text)
+
+
+_ZHAOPIN_LOGIN_HTML = (
+    "<!DOCTYPE html><html><head><title>智联招聘</title></head>"
+    "<body>登录/注册 找工作 搜索职位</body></html>"
+)
+_LIEPIN_LOGIN_HTML = (
+    "<!DOCTYPE html><html><head><title>猎聘</title></head>"
+    "<body>登录/注册 扫码登录 找工作</body></html>"
+)
+_BOSS_LOGIN_HTML = (
+    "<!DOCTYPE html><html><head><title>登录</title></head>"
+    "<body>BOSS直聘APP扫码登录 验证码登录/注册 passport</body></html>"
+)
+_DETAIL_JD = "任职要求：有3年以上银行工作经验。负责金融行业大模型方案落地。"
+
+
+class _OriginTab:
+    """按当前文档源模拟页面内 fetch。相对路径只在 zhipin.com 上打到 BOSS。"""
+
+    def __init__(self, url: str, *, html: str = "", login: bool = False, code: int = 0):
+        self.url = url
+        self.html = html
+        self.login = login
+        self.code = code
+        self.gets: list[str] = []
+        self.fetches: list[str] = []
+
+    def get(self, url):
+        self.gets.append(url)
+        self.url = url
+
+    def run_js(self, script):
+        if self.login:
+            return "BOSS直聘APP扫码登录"
+        if collect.is_boss_origin(self.url):
+            return "岗位列表" * 40
+        return self.html or "登录/注册 找工作"
+
+    def eles(self, selector, timeout=0.4):
+        if collect.is_boss_origin(self.url) and "/web/geek/job" in (self.url or "") and not self.login:
+            return [object()]
+        return []
+
+    def run_cdp(self, command, expression=None, awaitPromise=None, returnByValue=None, **kwargs):
+        if command == "Network.getAllCookies":
+            return {"cookies": []}
+        path = ""
+        if expression:
+            self.fetches.append(expression)
+        if not collect.is_boss_origin(self.url):
+            text = self.html or _ZHAOPIN_LOGIN_HTML
+        elif self.login:
+            text = _BOSS_LOGIN_HTML
+        elif self.code:
+            text = json.dumps({"code": self.code, "message": "您的环境存在异常"})
+        else:
+            text = json.dumps({
+                "code": 0,
+                "zpData": {"jobInfo": {"postDescription": _DETAIL_JD}},
+            })
+        return {"result": {"value": json.dumps({"s": 200, "t": text})}}
+
+
+class _OriginPage:
+    def __init__(self, latest, extras=None):
+        self.latest_tab = latest
+        self._tabs = [latest, *(extras or [])]
+
+    def get_tabs(self, title=None, url=None, tab_type="page", as_id=False):
+        tabs = list(self._tabs)
+        if url:
+            tabs = [tab for tab in tabs if url in (tab.url or "")]
+        return tabs
+
+
+def _enrich_from_page(page, jobs=None):
+    jobs = jobs or [{
+        "security_id": "sec-1",
+        "lid": "L",
+        "jd": "",
+        "title": "金融行业专家",
+    }]
+    stats = collect.enrich_job_descriptions(
+        page,
+        jobs,
+        cap=5,
+        daily_count=10,
+        delay=(0, 0),
+        threshold=50,
+        rescore=lambda job: {"excluded": None, "score": 80},
+        sleeper=lambda _seconds: None,
+        uniform=lambda low, high: low,
+        log=lambda _message: None,
+    )
+    return stats, jobs
+
+
+class TestBossDetailTabOrigin(unittest.TestCase):
+    def test_relative_fetch_on_zhaopin_tab_is_misread_as_boss_login(self):
+        tab = _OriginTab(
+            "https://www.zhaopin.com/jobs/?jl=489&kw=%E9%87%91%E8%9E%8D",
+            html=_ZHAOPIN_LOGIN_HTML,
+        )
+        with self.assertRaises(collect.BossLoginRequired) as raised:
+            collect._fetch_in_page(tab, collect.detail_api_path("sec-1", "L"))
+        self.assertIn("登录页", str(raised.exception))
+
+    def test_enrich_fetches_jd_when_latest_tab_is_zhaopin(self):
+        tab = _OriginTab(
+            "https://www.zhaopin.com/jobs/?jl=489&kw=%E9%87%91%E8%9E%8D",
+            html=_ZHAOPIN_LOGIN_HTML,
+        )
+        page = _OriginPage(tab)
+
+        def settle(target, url, **kwargs):
+            target.get(url)
+            return "ok"
+
+        with mock.patch.object(collect, "_open_and_settle", side_effect=settle):
+            stats, jobs = _enrich_from_page(page)
+        self.assertEqual(stats["stopped"], "")
+        self.assertEqual(stats["fetched"], 1)
+        self.assertEqual(stats["filled"], 1)
+        self.assertIn("银行", jobs[0]["jd"])
+        self.assertTrue(collect.is_boss_origin(tab.url))
+        self.assertTrue(tab.gets)
+        self.assertIn("zhipin.com", tab.gets[0])
+
+    def test_enrich_fetches_jd_when_latest_tab_is_liepin(self):
+        tab = _OriginTab(
+            "https://www.liepin.com/zhaopin/?key=%E6%B3%95%E5%8A%A1",
+            html=_LIEPIN_LOGIN_HTML,
+        )
+        page = _OriginPage(tab)
+
+        def settle(target, url, **kwargs):
+            target.get(url)
+            return "ok"
+
+        with mock.patch.object(collect, "_open_and_settle", side_effect=settle):
+            stats, jobs = _enrich_from_page(page)
+        self.assertEqual(stats["filled"], 1)
+        self.assertEqual(stats["stopped"], "")
+        self.assertIn("银行", jobs[0]["jd"])
+        self.assertTrue(collect.is_boss_origin(tab.url))
+
+    def test_existing_boss_tab_is_reused_without_leaving_it(self):
+        latest = _OriginTab(
+            "https://www.zhaopin.com/jobs/?jl=489&kw=x",
+            html=_ZHAOPIN_LOGIN_HTML,
+        )
+        boss = _OriginTab("https://www.zhipin.com/web/geek/jobs?query=x")
+        page = _OriginPage(latest, extras=[boss])
+        with mock.patch.object(collect, "_open_and_settle") as settle:
+            stats, jobs = _enrich_from_page(page)
+        settle.assert_not_called()
+        self.assertEqual(stats["filled"], 1)
+        self.assertIn("银行", jobs[0]["jd"])
+        self.assertEqual(latest.gets, [])
+        self.assertTrue(boss.fetches)
+        self.assertFalse(latest.fetches)
+
+    def test_latest_boss_tab_does_not_navigate_again(self):
+        tab = _OriginTab("https://www.zhipin.com/web/geek/jobs?query=x")
+        page = _OriginPage(tab)
+        with mock.patch.object(collect, "_open_and_settle") as settle:
+            stats, jobs = _enrich_from_page(page)
+        settle.assert_not_called()
+        self.assertEqual(tab.gets, [])
+        self.assertEqual(stats["filled"], 1)
+        self.assertIn("银行", jobs[0]["jd"])
+
+    def test_real_boss_login_html_still_stops_as_login(self):
+        tab = _OriginTab(
+            "https://www.zhipin.com/web/geek/jobs?query=x",
+            login=True,
+        )
+        page = _OriginPage(tab)
+        stats, jobs = _enrich_from_page(page)
+        self.assertEqual(stats["stopped"], "login")
+        self.assertEqual(stats["fetched"], 1)
+        self.assertEqual(stats["filled"], 0)
+        self.assertEqual(jobs[0].get("jd") or "", "")
+
+    def test_real_boss_login_code_7_still_stops_as_login(self):
+        tab = _OriginTab("https://www.zhipin.com/web/geek/jobs?query=x")
+
+        def fetch(_tab, path):
+            return {"code": 7, "message": "未登录"}
+
+        jobs = [{"security_id": "sec-1", "lid": "L", "jd": "", "title": "金融行业专家"}]
+        with mock.patch.object(collect, "_fetch_in_page", side_effect=fetch):
+            stats = collect.enrich_job_descriptions(
+                _OriginPage(tab),
+                jobs,
+                cap=5,
+                daily_count=10,
+                delay=(0, 0),
+                threshold=50,
+                rescore=lambda job: {"excluded": None, "score": 80},
+                sleeper=lambda _seconds: None,
+                uniform=lambda low, high: low,
+                log=lambda _message: None,
+            )
+        self.assertEqual(stats["stopped"], "login")
+        self.assertEqual(stats["filled"], 0)
+
+    def test_restore_stops_on_boss_login_wall(self):
+        tab = _OriginTab(
+            "https://www.zhaopin.com/jobs/?jl=489&kw=x",
+            html=_ZHAOPIN_LOGIN_HTML,
+        )
+
+        def settle(target, url, **kwargs):
+            target.get(url)
+            target.url = "https://www.zhipin.com/web/user/?ka=header-login"
+            target.login = True
+            return "login"
+
+        with mock.patch.object(collect.time, "sleep"), \
+             mock.patch.object(collect, "_open_and_settle", side_effect=settle):
+            stats, jobs = _enrich_from_page(_OriginPage(tab))
+        self.assertEqual(stats["stopped"], "login")
+        self.assertEqual(stats["filled"], 0)
+        self.assertEqual(jobs[0].get("jd") or "", "")
+        self.assertFalse(tab.fetches)
+
+    def test_restore_stops_on_security_check_and_captcha(self):
+        for state, url in (
+            ("security", "https://www.zhipin.com/web/passport/zp/security.html?code=37"),
+            ("verify", "https://www.zhipin.com/web/geek/jobs?query=x"),
+        ):
+            tab = _OriginTab(
+                "https://www.liepin.com/zhaopin/?key=x",
+                html=_LIEPIN_LOGIN_HTML,
+            )
+
+            def settle(target, dest, _state=state, _url=url, **kwargs):
+                target.get(dest)
+                target.url = _url
+                return _state
+
+            with mock.patch.object(collect, "_open_and_settle", side_effect=settle):
+                stats, jobs = _enrich_from_page(_OriginPage(tab))
+            self.assertEqual(stats["stopped"], "verify", state)
+            self.assertEqual(stats["filled"], 0)
+            self.assertEqual(jobs[0].get("jd") or "", "")
+            self.assertFalse(tab.fetches)
+
+    def test_detail_code_37_still_stops_without_retry(self):
+        tab = _OriginTab("https://www.zhipin.com/web/geek/jobs?query=x", code=37)
+        jobs = [
+            {"security_id": "aaa", "lid": "L", "jd": "", "title": "甲"},
+            {"security_id": "bbb", "lid": "L", "jd": "", "title": "乙"},
+        ]
+        stats, jobs = _enrich_from_page(_OriginPage(tab), jobs)
+        self.assertEqual(stats["stopped"], "code=37")
+        self.assertEqual(stats["fetched"], 1)
+        self.assertEqual(jobs[1].get("jd") or "", "")
+
+    def test_daily_enrichment_uses_boss_tab_after_zhaopin_collect(self):
+        tab = _OriginTab(
+            "https://www.zhaopin.com/jobs/?jl=489&kw=x",
+            html=_ZHAOPIN_LOGIN_HTML,
+        )
+        page = _OriginPage(tab)
+        job = _boss_job("kept", "华为云", "金融行业专家", "sec-ok")
+        diag = {
+            "boss": 1, "keywords": [], "blocked": [], "errors": [],
+            "login": None, "verify": False, "circuit": False, "preflight_ok": True,
+        }
+
+        def settle(target, url, **kwargs):
+            target.get(url)
+            return "ok"
+
+        previous = match_engine.CFG
+        match_engine.CFG = settings.load_config(None)
+        run_daily.CFG = match_engine.CFG
+        try:
+            with mock.patch.object(collect, "_open_and_settle", side_effect=settle), \
+                 mock.patch.object(run_daily.store, "filter_new", side_effect=lambda jobs: jobs):
+                run_daily._enrich_descriptions(page, [job], diag)
+        finally:
+            match_engine.CFG = previous
+            run_daily.CFG = previous
+        detail = diag.get("experience_detail") or {}
+        self.assertEqual(detail.get("stopped"), "")
+        self.assertEqual(detail.get("filled"), 1)
+        self.assertIn("银行", job.get("jd") or "")
+        self.assertTrue(collect.is_boss_origin(tab.url))
+
+    def test_legal_profile_enrichment_also_restores_the_boss_tab(self):
+        tab = _OriginTab(
+            "https://www.zhaopin.com/jobs/?jl=489&kw=x",
+            html=_ZHAOPIN_LOGIN_HTML,
+        )
+        page = _OriginPage(tab)
+        job = _boss_job(
+            "legal", "招商银行", "法务总监", "sec-legal",
+            salary_text="40-70K", city="深圳",
+            tags=["法务", "银行"], desc="负责合同审查、诉讼与日常法务合规。",
+        )
+        diag = {
+            "boss": 1, "keywords": [], "blocked": [], "errors": [],
+            "login": None, "verify": False, "circuit": False, "preflight_ok": True,
+        }
+
+        def settle(target, url, **kwargs):
+            target.get(url)
+            return "ok"
+
+        previous_match = match_engine.CFG
+        previous_daily = run_daily.CFG
+        match_engine.CFG = settings.load_config("legal")
+        run_daily.CFG = match_engine.CFG
+        try:
+            preview = match_engine.score_job(dict(job))
+            self.assertGreaterEqual(preview["score"], 60, preview)
+            with mock.patch.object(collect, "_open_and_settle", side_effect=settle), \
+                 mock.patch.object(run_daily.store, "filter_new", side_effect=lambda jobs: jobs):
+                run_daily._enrich_descriptions(page, [job], diag)
+        finally:
+            match_engine.CFG = previous_match
+            run_daily.CFG = previous_daily
+        detail = diag.get("experience_detail") or {}
+        self.assertEqual(detail.get("filled"), 1)
+        self.assertEqual(detail.get("stopped"), "")
+        self.assertIn("银行", job.get("jd") or "")
+        self.assertTrue(collect.is_boss_origin(tab.url))
 
 
 if __name__ == "__main__":

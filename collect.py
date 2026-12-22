@@ -44,7 +44,7 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import chrome_lock
 
@@ -1021,6 +1021,119 @@ def _handle_api(data: dict, keyword: str = "") -> list[dict]:
     return []
 
 
+def tab_url(tab) -> str:
+    try:
+        url = getattr(tab, "url", "") or ""
+    except Exception:
+        return ""
+    return url if isinstance(url, str) else ""
+
+
+def is_boss_origin(url: str) -> bool:
+    """当前文档是否在 BOSS（zhipin.com）源上。相对 /wapi 路径只在这里才同源。"""
+    try:
+        host = (urlparse(url or "").hostname or "").lower()
+    except Exception:
+        return False
+    return host == "zhipin.com" or host.endswith(".zhipin.com")
+
+
+def _iter_page_tabs(page) -> list:
+    tabs: list = []
+    seen: set[int] = set()
+
+    def add(tab) -> None:
+        if tab is None:
+            return
+        ident = id(tab)
+        if ident in seen:
+            return
+        seen.add(ident)
+        tabs.append(tab)
+
+    try:
+        add(page.latest_tab)
+    except Exception:
+        pass
+    getter = getattr(page, "get_tabs", None)
+    if callable(getter):
+        found = None
+        try:
+            found = getter(url="zhipin.com")
+        except TypeError:
+            try:
+                found = getter()
+            except Exception:
+                found = None
+        except Exception:
+            found = None
+        if isinstance(found, (list, tuple)):
+            for tab in found:
+                add(tab)
+        elif found is None:
+            try:
+                found = getter()
+            except Exception:
+                found = None
+            if isinstance(found, (list, tuple)):
+                for tab in found:
+                    add(tab)
+    return tabs
+
+
+def find_boss_tab(page):
+    """优先用已经停在 BOSS 上的标签页；latest_tab 若已是 BOSS 就直接用。"""
+    try:
+        latest = page.latest_tab
+    except Exception:
+        latest = None
+    if latest is not None and is_boss_origin(tab_url(latest)):
+        return latest
+    for tab in _iter_page_tabs(page):
+        if is_boss_origin(tab_url(tab)):
+            return tab
+    return None
+
+
+def prepare_boss_detail_tab(page, log=None):
+    """保证详情 fetch 发生在 BOSS 页面上下文里。
+
+    多来源采集结束后，latest_tab 常常停在猎聘或智联。详情接口走相对路径
+    ``/wapi/zpgeek/job/detail.json``，若仍在其他站点的标签页里 fetch，浏览器
+    会把请求发到该站，HTML 登录壳会被误判成 BOSS 掉登录。
+
+    已有 BOSS 标签页就复用；否则只打开官方 BOSS 搜索页，并沿用搜索阶段
+    对登录墙、环境校验页和安全验证的判定。不计算 token、不改 cookie、
+    不处理验证码。
+    """
+    tab = find_boss_tab(page)
+    if tab is not None:
+        return tab
+    try:
+        tab = page.latest_tab
+    except Exception as exc:
+        raise BossError(f"无法取得浏览器标签页：{exc}") from exc
+    if log is None:
+        log = _say
+    try:
+        log("[boss] 详情请求前回到 BOSS 搜索页，避免在其他站点上下文里请求相对路径接口")
+    except Exception:
+        pass
+    state = _open_and_settle(tab, search_url(PROBE_KEYWORD))
+    if state == "login":
+        time.sleep(1.2)
+        state = _page_state(tab)
+    if state == "login":
+        raise BossLoginRequired(f"搜索页要求登录（{tab_url(tab)}）")
+    if state == "security":
+        raise BossVerifyRequired("BOSS 环境校验页（__zp_stoken__ 刷新）未完成")
+    if state == "verify":
+        raise BossVerifyRequired("页面卡在安全验证")
+    if not is_boss_origin(tab_url(tab)):
+        raise BossError("回到 BOSS 页面失败，详情请求未发出")
+    return tab
+
+
 def _fetch_in_page(tab, path: str) -> dict | None:
     """在页面上下文里 fetch 同源接口（带 cookie / referer），不打开新页面。"""
     expr = (
@@ -1457,7 +1570,7 @@ def collect_keywords(
 
 # ---------------------------------------------------------------- 岗位正文（少量、可停）
 def detail_api_path(security_id: str, lid: str = "") -> str:
-    """详情接口走相对路径，交给当前搜索页里的 fetch，不新开文档。"""
+    """详情接口走相对路径，交给 BOSS 页面里的 fetch，不新开文档。"""
     path = f"{BOSS_DETAIL_PATH}?securityId={quote(str(security_id), safe='')}"
     if lid:
         path += "&lid=" + quote(str(lid), safe="")
@@ -1554,8 +1667,15 @@ def enrich_job_descriptions(
             stats["stopped"] = "no-page"
             return stats
 
+        prepared = {"tab": None}
+
         def fetch(path):
-            return _fetch_in_page(page.latest_tab, path)
+            if prepared["tab"] is None:
+                prepared["tab"] = prepare_boss_detail_tab(page, log=log)
+            tab = prepared["tab"]
+            if not is_boss_origin(tab_url(tab)):
+                raise BossError("BOSS 详情请求需要停留在 zhipin.com 页面")
+            return _fetch_in_page(tab, path)
 
     sleeper = sleeper or time.sleep
     uniform = uniform or random.uniform
@@ -1581,6 +1701,8 @@ def enrich_job_descriptions(
                 data = fetch(path)
             except BossLoginRequired:
                 stats["stopped"] = "login"
+            except BossVerifyRequired:
+                stats["stopped"] = "verify"
             except BossBlocked as exc:
                 stats["stopped"] = f"code={exc.code}"
                 stats["stopped_code"] = exc.code
