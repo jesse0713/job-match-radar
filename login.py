@@ -36,6 +36,7 @@ STATE_CN = {
     "login": "需要登录",
     "security": "环境校验中（__zp_stoken__ 刷新）",
     "verify": "卡在安全验证",
+    "blocked": "被重定向拦截",
     "blank": "页面白屏未渲染",
     "err": "页面异常",
     "error": "页面异常",
@@ -123,6 +124,9 @@ def _print_site_probe(info: dict, login_hint: str) -> int:
         return 0
     if state == "verify":
         print("  页面停在官方验证页。请在窗口里自己完成验证，脚本不会绕过。")
+        return 3
+    if state == "blocked":
+        print("  页面被重定向到拦截页。脚本不会绕过，也不会继续请求该来源。")
         return 3
     if state == "login":
         print(f"  需要登录。运行 python login.py --source {info.get('source')}，"

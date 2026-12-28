@@ -2,8 +2,8 @@
 """猎聘采集：打开官网搜索页，读已经渲染的岗位卡片。不投递、不沟通。
 
 搜索页目前可以在未登录时列出岗位；如果以后改成必须登录，或出现验证页，
-本模块会停掉猎聘这一源并报告原因，不会绕过。登录请在项目专用 Chrome
-配置里完成（python login.py --source liepin）。
+或被重定向到 wow.liepin.com，本模块会停掉猎聘这一源并报告原因，不会绕过。
+登录请在项目专用 Chrome 配置里完成（python login.py --source liepin）。
 """
 from __future__ import annotations
 
@@ -218,10 +218,26 @@ def _jobs_from_tab(tab) -> list[dict]:
     return parse_search_html(html)
 
 
+def _detail_left_job_url(requested_url: str, current_url: str) -> bool:
+    """岗位页打开后如果已经不在原来的职位地址上，视为被重定向。"""
+    current = (current_url or "").strip()
+    if not current:
+        return False
+    requested_id = raw_id_from_url(requested_url)
+    if not requested_id:
+        return False
+    return raw_id_from_url(current) != requested_id
+
+
 def search(page, keyword: str, page_no: int = 1) -> list[dict]:
     tab = page.latest_tab
     tab.get(search_url(keyword, page_no))
     state = collect_sites.wait_for_outcome(tab, count_cards)
+    url_now, _html, _body = collect_sites.page_snapshot(tab)
+    if state == "blocked" or collect_sites.is_liepin_wow_redirect(url_now):
+        raise collect_sites.SourceError(
+            SOURCE, "blocked", "猎聘搜索页被重定向到 wow.liepin.com，未尝试绕过"
+        )
     if state == "login":
         raise collect_sites.SourceError(SOURCE, "login", "猎聘搜索页要求登录")
     if state == "verify":
@@ -258,11 +274,19 @@ def fetch_detail(page, job: dict) -> str:
     )
     url_now, html, body = collect_sites.page_snapshot(tab)
     state = collect_sites.classify_page(url_now, body, 1 if parse_detail_html(html) else 0)
+    if state == "blocked" or collect_sites.is_liepin_wow_redirect(url_now):
+        raise collect_sites.SourceError(
+            SOURCE, "blocked", "猎聘岗位页被重定向到 wow.liepin.com，未尝试绕过"
+        )
     if state == "login":
         raise collect_sites.SourceError(SOURCE, "login", "猎聘岗位页要求登录")
     if state == "verify":
         raise collect_sites.SourceError(
             SOURCE, "verify", "猎聘岗位页停在安全验证，未尝试绕过"
+        )
+    if _detail_left_job_url(url, url_now):
+        raise collect_sites.SourceError(
+            SOURCE, "blocked", "猎聘岗位页被重定向离开原岗位地址，未尝试绕过"
         )
     try:
         text = tab.run_js(DETAIL_JS) or ""

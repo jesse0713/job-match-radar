@@ -705,6 +705,74 @@ class TestUnverifiedJobsStayUnpushed(unittest.TestCase):
         self.assertNotIn("boss:held", pushed_ids)
         self.assertEqual(rows[-1]["experience_unverified"], 1)
 
+    def test_liepin_redirect_keeps_unverified_jobs_unpushed(self):
+        job = {
+            "source": "liepin",
+            "raw_id": "1987464517",
+            "job_id": "liepin:1987464517",
+            "title": "金融行业专家",
+            "company": "华为云",
+            "salary_text": "60-90K·16薪",
+            "city": "深圳",
+            "scale_text": "10000人以上",
+            "tags": ["银行", "大模型", "财富管理"],
+            "desc": "负责金融行业大模型方案。",
+            "jd": "",
+            "url": "https://www.liepin.com/job/1987464517.shtml",
+        }
+        preview = match_engine.score_job(dict(job))
+        self.assertIsNone(preview["excluded"], preview)
+        self.assertGreaterEqual(preview["score"], 50, preview)
+
+        def fetch_detail(_page, _job):
+            raise run_daily.sources.collect_sites.SourceError(
+                "liepin",
+                "blocked",
+                "猎聘岗位页被重定向到 wow.liepin.com，未尝试绕过",
+            )
+
+        sent = {}
+
+        def send(jobs, cfg, label, dry_run=False, notes=None):
+            sent["jobs"] = [item["job_id"] for item in jobs]
+            sent["notes"] = list(notes or [])
+            return "SENT:test@example.com"
+
+        diag = {
+            "boss": 0, "liepin": 1, "zhaopin": 0, "keywords": [], "blocked": [],
+            "errors": [], "login": None, "verify": False, "circuit": False,
+            "preflight_ok": True,
+            "sources": {
+                "boss": {"ok": True, "count": 0, "blocked": [], "errors": []},
+                "liepin": {"ok": True, "count": 1, "blocked": [], "errors": []},
+                "zhaopin": {"ok": False, "count": 0, "blocked": [], "errors": []},
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "jobs.db"
+            with mock.patch.object(run_daily.sources.collect_liepin, "fetch_detail", side_effect=fetch_detail), \
+                 mock.patch.object(run_daily.sources.collect_sites, "polite_sleep"):
+                self._run([job], diag, lambda *_args, **_kwargs: {"code": 0}, db, tmp, send)
+            text = (Path(tmp) / "daily.log").read_text(encoding="utf-8")
+            rows = [
+                json.loads(line)
+                for line in text.splitlines()
+                if '"mail"' in line
+            ]
+            with mock.patch.object(store, "DB_PATH", db):
+                conn = store.get_conn()
+                pushed_ids = {row[0] for row in conn.execute("SELECT job_id FROM pushed")}
+                conn.close()
+
+        self.assertNotIn("liepin:1987464517", pushed_ids)
+        self.assertEqual(sent.get("jobs") or [], [])
+        self.assertEqual(rows[-1]["experience_unverified"], 1)
+        other = (rows[-1].get("diag") or {}).get("experience_detail_other") or {}
+        self.assertEqual((other.get("stopped") or {}).get("liepin"), "blocked")
+        reason = ((other.get("by_source") or {}).get("liepin") or {}).get("reason") or ""
+        self.assertIn("wow.liepin.com", reason)
+        self.assertIn("wow.liepin.com", text)
+
     def test_cap_zero_still_pushes_jobs_without_a_detail_jd(self):
         job = _boss_job("list", "华为云", "金融行业专家", "sec-list")
         calls = []

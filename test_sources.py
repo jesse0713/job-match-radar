@@ -77,6 +77,189 @@ class TestLiepinCollector(unittest.TestCase):
             ),
             "ok",
         )
+        self.assertEqual(
+            collect_sites.classify_page(
+                "https://wow.liepin.com/t1012695/4410f519.html",
+                "猎聘 " + ("页面壳 " * 40),
+                0,
+            ),
+            "blocked",
+        )
+
+
+_WOW_SHELL = "https://wow.liepin.com/t1012695/4410f519.html"
+_WOW_BODY = "猎聘 " + ("页面壳 " * 40)
+
+
+class _LiepinTab:
+    def __init__(
+        self,
+        *,
+        landing: str | None = None,
+        html: str = "",
+        body: str = "",
+        cards: int = 0,
+        detail_text: str = "",
+    ):
+        self.url = ""
+        self.html = html
+        self.body = body
+        self.cards = cards
+        self.detail_text = detail_text
+        self.landing = landing
+        self.gets: list[str] = []
+
+    def get(self, url):
+        self.gets.append(url)
+        self.url = self.landing or url
+
+    def run_js(self, script):
+        script = script or ""
+        if "document.body" in script:
+            return self.body
+        if "job-intro-content" in script:
+            return self.detail_text
+        if "querySelectorAll" in script and script.strip().endswith(".length"):
+            return self.cards
+        if "jobCardPcContainer" in script:
+            return []
+        return ""
+
+
+class _LiepinPage:
+    def __init__(self, tab):
+        self.latest_tab = tab
+
+
+class TestLiepinRedirectBlock(unittest.TestCase):
+    def test_search_redirect_is_recorded_instead_of_silent_zero(self):
+        tab = _LiepinTab(landing=_WOW_SHELL, html="<html><body></body></html>", body=_WOW_BODY)
+        page = _LiepinPage(tab)
+        logs = []
+        with mock.patch.object(collect_sites, "polite_sleep"), \
+             mock.patch.object(collect_sites.time, "sleep"):
+            jobs, diag = sources._collect_keyword_loop(
+                "liepin",
+                collect_liepin.search,
+                page,
+                ["金融行业专家", "财富科技"],
+                max_pages=1,
+                delay=(0, 0),
+                log=logs.append,
+            )
+        self.assertEqual(jobs, [])
+        self.assertEqual(tab.gets, [collect_liepin.search_url("金融行业专家", 1)])
+        self.assertFalse(diag["ok"])
+        self.assertEqual(diag["count"], 0)
+        self.assertTrue(diag["errors"])
+        self.assertTrue(diag["blocked"])
+        self.assertIn("wow.liepin.com", diag["errors"][0])
+        self.assertEqual(diag["keywords"][0]["stopped"], "blocked")
+        self.assertTrue(any("wow.liepin.com" in msg for msg in logs))
+
+    def test_detail_redirect_stops_further_liepin_fetches(self):
+        tab = _LiepinTab(landing=_WOW_SHELL, html="<html></html>", body=_WOW_BODY)
+        page = _LiepinPage(tab)
+        jobs = [
+            {
+                "source": "liepin",
+                "url": "https://www.liepin.com/job/1987464517.shtml",
+                "jd": "",
+                "title": "甲",
+            },
+            {
+                "source": "liepin",
+                "url": "https://www.liepin.com/job/1987464518.shtml",
+                "jd": "",
+                "title": "乙",
+            },
+        ]
+        with mock.patch.object(collect_sites, "polite_sleep"), \
+             mock.patch.object(collect_sites.time, "sleep"):
+            stats = sources.enrich_details(
+                page, jobs, cap=6, delay=(0, 0), log=lambda _msg: None,
+            )
+        self.assertEqual(tab.gets, ["https://www.liepin.com/job/1987464517.shtml"])
+        self.assertEqual(stats["fetched"], 1)
+        self.assertEqual(stats["filled"], 0)
+        self.assertEqual(stats["by_source"]["liepin"]["stopped"], "blocked")
+        self.assertEqual(stats["stopped"]["liepin"], "blocked")
+        self.assertIn("wow.liepin.com", stats["by_source"]["liepin"]["reason"])
+        self.assertEqual(jobs[0].get("jd") or "", "")
+        self.assertEqual(jobs[1].get("jd") or "", "")
+
+    def test_detail_leaving_original_job_url_is_blocked(self):
+        tab = _LiepinTab(
+            landing="https://www.liepin.com/",
+            html="<html><body>猎聘首页</body></html>",
+            body="猎聘首页 " + ("找工作 " * 30),
+        )
+        page = _LiepinPage(tab)
+        with mock.patch.object(collect_sites.time, "sleep"):
+            with self.assertRaises(collect_sites.SourceError) as raised:
+                collect_liepin.fetch_detail(
+                    page,
+                    {"url": "https://www.liepin.com/job/1987464517.shtml"},
+                )
+        self.assertEqual(raised.exception.kind, "blocked")
+        self.assertIn("离开原岗位地址", raised.exception.message)
+
+    def test_normal_search_and_detail_pages_still_parse(self):
+        search_html = _read("liepin_search.html")
+        search_tab = _LiepinTab(
+            html=search_html,
+            body=collect_sites.plain_text(search_html) + (" 岗位列表" * 20),
+            cards=2,
+        )
+        with mock.patch.object(collect_sites.time, "sleep"):
+            jobs = collect_liepin.search(_LiepinPage(search_tab), "金融解决方案")
+        self.assertEqual(len(jobs), 2)
+        self.assertEqual(jobs[0]["url"], "https://www.liepin.com/job/1987464517.shtml")
+
+        detail_html = _read("liepin_detail.html")
+        detail_text = collect_liepin.parse_detail_html(detail_html)
+        detail_tab = _LiepinTab(
+            html=detail_html,
+            body=detail_text,
+            detail_text=detail_text,
+        )
+        with mock.patch.object(collect_sites.time, "sleep"):
+            text = collect_liepin.fetch_detail(
+                _LiepinPage(detail_tab),
+                {"url": "https://www.liepin.com/job/1987464517.shtml"},
+            )
+        self.assertIn("任职要求", text)
+        self.assertIn("私人银行", text)
+        self.assertEqual(
+            detail_tab.gets,
+            ["https://www.liepin.com/job/1987464517.shtml"],
+        )
+
+    def test_search_block_skips_later_liepin_detail_requests(self):
+        jobs = [{
+            "source": "liepin",
+            "url": "https://www.liepin.com/job/1987464517.shtml",
+            "jd": "",
+            "title": "甲",
+        }]
+        called = []
+
+        def fetch(_page, job):
+            called.append(job["url"])
+            return "任职要求：有3年以上银行工作经验。负责金融行业方案。"
+
+        stats = sources.enrich_details(
+            object(),
+            jobs,
+            cap=6,
+            delay=(0, 0),
+            fetchers={"liepin": fetch},
+            skip_sources={"liepin": "blocked"},
+            log=lambda _msg: None,
+        )
+        self.assertEqual(called, [])
+        self.assertEqual(stats["fetched"], 0)
+        self.assertEqual(stats["stopped"]["liepin"], "blocked")
 
 
 class TestZhaopinCollector(unittest.TestCase):
