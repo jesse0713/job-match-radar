@@ -358,12 +358,17 @@ def _enrich_descriptions(page, jobs: list[dict], diag: dict) -> None:
             "passed": 0,
         }
     other_jobs = [job for job in qualifying if job.get("source") in ("liepin", "zhaopin")]
+    skip_sources = {}
+    liepin_diag = (diag.get("sources") or {}).get("liepin") or {}
+    if liepin_diag.get("blocked"):
+        skip_sources["liepin"] = "blocked"
     diag["experience_detail_other"] = sources.enrich_details(
         page,
         other_jobs,
         cap=cap,
         delay=delay,
-        log=collect._say,
+        log=lambda msg: log({"event": "enrich", "message": msg}),
+        skip_sources=skip_sources,
     )
 
 

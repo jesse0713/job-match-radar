@@ -248,6 +248,10 @@ def search(page, keyword: str, page_no: int = 1) -> list[dict]:
             SOURCE, "verify",
             "智联页面停在安全验证 / EdgeOne 校验，未尝试绕过",
         )
+    if state == "blocked":
+        raise collect_sites.SourceError(
+            SOURCE, "blocked", "智联搜索页被重定向拦截，未尝试绕过"
+        )
     jobs = _jobs_from_tab(tab)
     if not jobs and state == "blank":
         raise collect_sites.SourceError(SOURCE, "error", "智联搜索页没有渲染出内容")
@@ -284,6 +288,10 @@ def fetch_detail(page, job: dict) -> str:
     if state == "verify":
         raise collect_sites.SourceError(
             SOURCE, "verify", "智联岗位页停在安全验证，未尝试绕过"
+        )
+    if state == "blocked":
+        raise collect_sites.SourceError(
+            SOURCE, "blocked", "智联岗位页被重定向拦截，未尝试绕过"
         )
     try:
         text = tab.run_js(DETAIL_JS) or ""

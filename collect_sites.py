@@ -2,7 +2,8 @@
 """猎聘 / 智联采集共用：页面判定、薪资归一、礼貌等待。
 
 只打开各站自己的搜索页和岗位页，读已经渲染出来的内容。
-遇到登录墙、验证页、反爬页就停这一源，不解题、不改 cookie、不绕过。
+遇到登录墙、验证页、反爬页，或猎聘被重定向到 wow.liepin.com，就停这一源，
+不解题、不改 cookie、不绕过。
 """
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ import random
 import re
 import time
 from html.parser import HTMLParser
+from urllib.parse import urlparse
 
 VERIFY_MARKERS = (
     "security verification",
@@ -107,8 +109,23 @@ def _trim_num(value: float) -> str:
     return text[:-2] if text.endswith(".0") else text
 
 
+def url_host(url: str) -> str:
+    try:
+        return (urlparse(url or "").hostname or "").lower()
+    except Exception:
+        return ""
+
+
+def is_liepin_wow_redirect(url: str) -> bool:
+    """猎聘把搜索页 / 岗位页送到 wow.liepin.com 时，视为拦截页，不继续请求。"""
+    host = url_host(url)
+    return host == "wow.liepin.com" or host.endswith(".wow.liepin.com")
+
+
 def classify_page(url: str, body: str, cards: int) -> str:
-    """ok / login / verify / blank。有岗位卡片时不当成掉登录。"""
+    """ok / login / verify / blocked / blank。有岗位卡片时不当成掉登录。"""
+    if is_liepin_wow_redirect(url):
+        return "blocked"
     if cards > 0:
         return "ok"
     blob = f"{url or ''}\n{body or ''}"
@@ -153,7 +170,7 @@ def wait_for_outcome(tab, count_cards, timeout: float = 12.0, verify_wait: float
         except Exception:
             cards = 0
         state = classify_page(url, body or plain_text(html), cards)
-        if state in ("ok", "login"):
+        if state in ("ok", "login", "blocked"):
             return state
         if state == "verify":
             break

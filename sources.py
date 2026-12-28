@@ -84,7 +84,12 @@ def _collect_keyword_loop(
         if i < len(keywords) - 1:
             collect_sites.polite_sleep(delay)
     diag["count"] = len(jobs)
-    diag["ok"] = bool(jobs) and not diag["login"] and not diag["verify"]
+    diag["ok"] = (
+        bool(jobs)
+        and not diag["login"]
+        and not diag["verify"]
+        and not diag["blocked"]
+    )
     diag["elapsed"] = round(time.time() - started, 1)
     return jobs, diag
 
@@ -177,6 +182,8 @@ def collect_all(
             sdiag["errors"].append(exc.message)
             sdiag["login"] = "required" if exc.kind == "login" else None
             sdiag["verify"] = exc.kind == "verify"
+            if exc.kind not in ("login", "verify"):
+                sdiag["blocked"].append({"keyword": "", "msg": exc.message})
             log(f"[{name}] {exc.message}，继续其他来源")
         except Exception as exc:
             part, sdiag = [], empty_source_diag(name)
@@ -215,9 +222,13 @@ def collect_all(
 
 def source_failed(sdiag: dict | None) -> bool:
     sdiag = sdiag or {}
-    return bool(sdiag.get("login") or sdiag.get("verify") or sdiag.get("circuit") or (
-        sdiag.get("errors") and not sdiag.get("count")
-    ))
+    return bool(
+        sdiag.get("login")
+        or sdiag.get("verify")
+        or sdiag.get("circuit")
+        or sdiag.get("blocked")
+        or (sdiag.get("errors") and not sdiag.get("count"))
+    )
 
 
 def notes_for(diag: dict) -> list[str]:
@@ -235,7 +246,13 @@ def notes_for(diag: dict) -> list[str]:
         elif sdiag.get("verify"):
             failed.append(f"{label}停在验证页")
         elif sdiag.get("circuit") or sdiag.get("blocked"):
-            failed.append(f"{label}被风控拦住")
+            reason = ""
+            blocked = sdiag.get("blocked") or []
+            if blocked and isinstance(blocked[0], dict):
+                reason = str(blocked[0].get("msg") or "").strip()
+            failed.append(
+                f"{label}被风控拦住" + (f"（{reason}）" if reason else "")
+            )
         elif sdiag.get("errors") and not sdiag.get("count"):
             reason = (sdiag.get("errors") or ["采集失败"])[0]
             failed.append(f"{label}失败（{reason}）")
@@ -261,10 +278,11 @@ def enrich_details(
     log=None,
     fetchers: dict | None = None,
     sleeper=None,
+    skip_sources: dict | None = None,
 ) -> dict:
     """给猎聘 / 智联里已经过线、还没有 JD 的岗位打开官网详情页。
 
-    每个来源最多 ``cap`` 次。该来源一旦遇到登录或验证页就停，不重试。
+    每个来源最多 ``cap`` 次。该来源一旦遇到登录、验证页或拦截重定向就停，不重试。
     """
     stats = {"fetched": 0, "filled": 0, "stopped": {}, "by_source": {}}
     if cap <= 0 or not jobs or page is None:
@@ -275,10 +293,18 @@ def enrich_details(
         "liepin": collect_liepin.fetch_detail,
         "zhaopin": collect_zhaopin.fetch_detail,
     }
+    skip_sources = skip_sources or {}
     for source, fetch in fetchers.items():
         taken = 0
         filled = 0
-        stopped = ""
+        stopped = str(skip_sources.get(source) or "")
+        reason = stopped
+        if stopped:
+            stats["by_source"][source] = {
+                "fetched": 0, "filled": 0, "stopped": stopped, "reason": reason,
+            }
+            stats["stopped"][source] = stopped
+            continue
         for job in jobs:
             if job.get("source") != source:
                 continue
@@ -294,6 +320,7 @@ def enrich_details(
                 text = fetch(page, job)
             except collect_sites.SourceError as exc:
                 stopped = exc.kind
+                reason = exc.message
                 try:
                     log(f"[{source}] 详情页 {exc.message}，停止继续拉 JD")
                 except Exception:
@@ -301,12 +328,16 @@ def enrich_details(
                 break
             except Exception as exc:
                 stopped = type(exc).__name__
+                reason = str(exc)
                 break
             if text:
                 job["jd"] = text
                 job["jd_source"] = "detail"
                 filled += 1
-        stats["by_source"][source] = {"fetched": taken, "filled": filled, "stopped": stopped}
+        row = {"fetched": taken, "filled": filled, "stopped": stopped}
+        if reason:
+            row["reason"] = reason
+        stats["by_source"][source] = row
         if stopped:
             stats["stopped"][source] = stopped
         stats["filled"] += filled
