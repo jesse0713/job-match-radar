@@ -47,6 +47,7 @@
 - **采集前先体检**：正式关键词之前，用和 `python login.py --check` 相同的方式打开搜索页并探测一次。token 仍是 code=37，或校验页没完成，就停住，不把当天每个关键词再打一遍。
 - **风控分级处理**：`code=35/36` 才是 IP / 账号级风控，`code=37` 多数是上面的 token 刷新。单个关键词退避 12–22 秒重试一次；连续 3 个关键词都被挡才熔断。code=37 的首页回跳每轮只做一次，失败后等晚间补跑，不紧挨着连打。
 - **登录态更耐久**：每轮结束正常关闭 Chrome（`Browser.close`），让 cookie 落盘；不再强制 `Stop-Process` 杀进程。
+- **专用 Chrome 点任务栏能打开**：定时跑批把窗口最小化，还原位置留在可见屏幕上，不抢焦点。已经开着的窗口如果还原位置落在所有显示器之外，只改还原位置，不取消最小化。
 - **共用 Chrome 有跨进程锁**：默认画像和法务画像共用调试端口 9333。开机补跑把两份任务挤在同一秒时，后启动的一方会等待（写入 `logs/chrome_lock.log`），前任关完浏览器后再自己拉起 Chrome。采集中途端口掉了，会在仍持有锁的情况下重启并继续剩下的关键词。
 - **看门狗只认采集成功**：和本画像日报同一秒启动时，先等这轮结束。成功是「采到岗位后的日报」或「采集成功后的 `SKIP:no-new`」。`send_alert` 也会显示 `SENT`，但 `collected=0`、熔断或校验页失败不算成功，`last_ok` 不往前走；告警信照发。
 - **晚间补跑一次**：午间因环境 token / 熔断 / 校验页失败时，当天晚上再试一次（默认 19:00，法务画像 19:15）。已经成功或 `SKIP:no-new` 不会再跑。和午间失败至少隔一小时，避免 code=37 之后立刻连打。
@@ -329,6 +330,7 @@ python watchdog.py --profile legal                     # 法务画像的看门�
 ├── links.py             # BOSS 手机网页 + H5 分享页 + APP 深链
 ├── test_links.py        # 链接、采集解析、邮件渲染回归 + 无旧站点残留守卫
 ├── collect.py           # BOSS 采集（真实搜索页监听 + DOM 兜底 + 登录态判定）
+├── chrome_window.py     # 专用 Chrome 的还原位置：最小化但不放到屏幕外
 ├── collect_liepin.py    # 猎聘采集（官网搜索页 DOM，验证/登录即停）
 ├── collect_zhaopin.py   # 智联采集（官网搜索页 DOM，验证/登录即停）
 ├── sources.py           # 三来源编排、隔离与跨站去重入口
@@ -342,6 +344,7 @@ python watchdog.py --profile legal                     # 法务画像的看门�
 ├── run_daily.py         # 编排入口（--slot / --dry-run / --demo / --keep-open）
 ├── watchdog.py          # 看门狗：只把真正采集成功当作 last_ok；并判断要不要晚间补跑
 ├── test_robustness.py   # Chrome 锁、断线重连、看门狗补跑（不启动浏览器）
+├── test_chrome_window.py # 专用 Chrome 还原位置与任务栏可达（mock CDP / Win32）
 ├── test_default_matching.py  # 默认画像业务侧规则，以及法务画像匹配结果不变
 ├── preview_email.py     # 生成邮件预览页并截图
 ├── read_resume.py       # 把 .docx 简历抽成纯文本，便于摘录关键词
@@ -380,6 +383,10 @@ python watchdog.py --profile legal                     # 法务画像的看门�
 1. `schtasks /query /tn "JobMatch-1230" /fo LIST /v` 看 `Task To Run` 和 `Last Result`；
 2. 用该解释器执行 `python -c "import DrissionPage"`；
 3. 重跑 `install_task.ps1`，让它重新探测并注册正确的解释器。
+
+**点任务栏上的专用 Chrome 没反应？**
+
+旧版定时任务曾用 `--window-position=-2400,0` 把窗口放到主屏左侧外面。窗口一旦被最小化，再点任务栏会按这个还原位置打开，整窗仍在屏幕外，看起来像没响应。现在后台运行只最小化窗口，还原位置留在可见显示器上（含左侧副屏的负坐标）。若窗口已经开着且还原位置不在任何屏幕上，下次附着时会改回可见位置，不会因此取消最小化或抢焦点。扫码登录仍会把窗口抬到眼前。
 
 **登录态失效 / 卡在安全验证？**
 

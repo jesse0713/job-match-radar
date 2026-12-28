@@ -383,10 +383,12 @@ class TestDisconnectRecovery(unittest.TestCase):
     def test_ensure_browser_reuses_a_live_port(self):
         with mock.patch.object(collect, "_browser_ready", return_value=True), \
              mock.patch.object(collect.subprocess, "Popen") as popen, \
-             mock.patch.object(collect, "_close_profile_chrome") as killed:
+             mock.patch.object(collect, "_close_profile_chrome") as killed, \
+             mock.patch.object(collect, "_sync_radar_window") as sync:
             collect.ensure_browser()
         popen.assert_not_called()
         killed.assert_not_called()
+        sync.assert_called_once_with(onscreen=False, launched=False)
 
 
 class TestRunOrchestration(unittest.TestCase):

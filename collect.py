@@ -210,22 +210,65 @@ def _close_profile_chrome(wait: int = 6) -> int:
     return len(pids)
 
 
+def _background_window_position() -> str:
+    """Background launch restore origin: on the primary work area, not off-screen."""
+    try:
+        import chrome_window
+
+        rect = chrome_window.default_restore_rect(chrome_window.list_monitors())
+        return f"{rect.left},{rect.top}"
+    except Exception:
+        return "80,40"
+
+
+def _sync_radar_window(*, onscreen: bool, launched: bool) -> None:
+    """Keep restore bounds on a visible monitor without focusing the window.
+
+    launched+background: park minimized so the run does not pop in front.
+    reuse: only rescue a window whose restore rect sits off every monitor.
+    onscreen launch: leave it shown; login.bring_onscreen still raises it.
+    """
+    try:
+        import chrome_window
+    except Exception:
+        return
+    attempts = 8 if launched else 2
+    for i in range(attempts):
+        try:
+            found = chrome_window.keep_chrome_reachable(
+                park=bool(launched and not onscreen),
+                show=bool(launched and onscreen),
+                pids=_profile_pids() if os.name == "nt" else [],
+                debug_info=_debug_info(),
+            )
+        except Exception:
+            found = False
+        if found:
+            return
+        if i + 1 < attempts:
+            time.sleep(0.25)
+
+
 def ensure_browser(timeout: int = 30, onscreen: bool = False) -> None:
     """定时任务里 Chrome 可能没开，自己拉起来（独立配置，不干扰日常浏览器）。
 
-    onscreen=True 时窗口放在主屏可见位置（重新扫码登录时用）；
-    默认挪到屏幕左侧外面，定时跑批时不打扰你。
+    onscreen=True 时窗口放在主屏可见位置（重新扫码登录时用）。
+    定时跑批启动后把窗口最小化，还原位置留在可见屏幕上，避免抢焦点，
+    同时保证点任务栏或 Alt-Tab 能把窗口打开。已经在跑的窗口如果还原
+    位置落在所有屏幕之外，只改还原位置，不取消最小化、不抢焦点。
 
     必须在已经拿到跨进程锁之后调用。前一个画像若已 Browser.close，
     这里看到端口是空的，会自己再拉起一个 Chrome。
     """
     if _browser_ready():
         chrome_lock.log_event("reuse", port=PORT)
+        _sync_radar_window(onscreen=onscreen, launched=False)
         return
     _close_profile_chrome()
     time.sleep(1.5)
     if _browser_ready():
         chrome_lock.log_event("reuse", port=PORT, after_close=True)
+        _sync_radar_window(onscreen=onscreen, launched=False)
         return
     args = [
         f"--user-data-dir={PROFILE}",
@@ -233,15 +276,20 @@ def ensure_browser(timeout: int = 30, onscreen: bool = False) -> None:
         "--no-first-run", "--no-default-browser-check",
         "--disable-blink-features=AutomationControlled",
         "--disable-session-crashed-bubble", "--hide-crash-restore-bubble",
-        "--window-size=1440,900", "--window-position=" + ("80,40" if onscreen else "-2400,0"),
-        "--lang=zh-CN", "about:blank",
+        "--window-size=1440,900",
+        "--window-position=" + ("80,40" if onscreen else _background_window_position()),
+        "--lang=zh-CN",
     ]
+    if not onscreen:
+        args.append("--start-minimized")
+    args.append("about:blank")
     chrome_lock.log_event("launch", port=PORT, onscreen=bool(onscreen))
     subprocess.Popen([find_chrome(), *args], close_fds=True)
     for _ in range(timeout * 2):
         time.sleep(0.5)
         if _browser_ready():
             time.sleep(0.5)  # 给窗口和 cookie 恢复留一点时间
+            _sync_radar_window(onscreen=onscreen, launched=True)
             return
     raise RuntimeError(
         f"自动化 Chrome 启动失败（端口 {PORT} 无响应或调试握手不可用）"
